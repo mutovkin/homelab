@@ -21,6 +21,19 @@ therefore break a deploy even when every server is healthy.
 A physical machine running Proxmox VE that hosts VMs and LXC containers — the two
 are `eq12` (node `pve`) and `n5pro` (node `n5pro`).
 
+### Boot chain
+The ordered set of artifacts that must all carry a boot-time setting (such as a
+kernel-module option) for it to be in force after the next reboot of a Proxmox host.
+
+On a host whose root filesystem is ZFS, the module loads from the initial ramdisk,
+not from the root filesystem, and under UEFI the firmware boots copies of each
+kernel and ramdisk kept on the EFI system partitions. A setting is therefore only
+persistent once the configuration file, the effective resolution of all module
+configuration, every installed kernel's ramdisk, and every boot-partition copy
+agree on it. Each link can go stale while reporting success: a rebuild dropped by
+a failed run, or a partition sync that warns and carries on. A live value that
+looks right proves nothing about any of them.
+
 ### Guest
 A VM or LXC container provisioned on a Proxmox host by the `proxmox_guests` role.
 Guests are the unit the host layer creates and the service layer then configures.
@@ -265,6 +278,13 @@ and a change-notification chain only fires when a file differs, not when the liv
 state does. Check-and-heal is the repair counterpart to a Silent-green failure: the
 probe asks the artifact that does the work, never the configuration or service that
 describes it.
+
+Healing the live state is wrong when the value is meant to come from boot-time
+configuration: a heal that re-applies it every run turns a persistence failure into
+a routine change that nothing reports. Such a control needs a persistence check
+beside the heal. When the host has booted since the configuration was last written
+and every link of its Boot chain is current, a live value that differs is a failure
+to report, not drift to repair.
 
 ### Canary dry-run
 A verification run that substitutes a recognisable fake value for a real secret and then
