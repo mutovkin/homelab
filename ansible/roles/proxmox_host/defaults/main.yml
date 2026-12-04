@@ -2,6 +2,15 @@
 # defaults for proxmox_host role
 proxmox_enterprise_repo: false
 proxmox_zfs_scrub_schedule: monthly
+# ZFS ARC ceiling in MiB, per-host opt-in (#362). 0 = leave the module alone,
+# which on OpenZFS 2.3+ means c_max = all RAM minus 1 GiB. The ARC is NOT part
+# of the kernel's MemAvailable, so pvestatd counts it as used memory and
+# auto-ballooning shrinks VMs to make room for a cache. Writes
+# /etc/modprobe.d/zfs.conf (rebuilt into the initramfs: ZFS-root hosts load the
+# module from there) and applies the value live. Must exceed zfs_arc_min
+# (default RAM/32), or OpenZFS ignores it; the role asserts c_max took the value.
+# Setting it back to 0 does NOT remove an existing zfs.conf.
+proxmox_zfs_arc_max_mib: 0
 gpu_sharing:
   enabled: false
 # Extra kernel cmdline parameters appended to /etc/kernel/cmdline (UEFI+ZFS via
