@@ -153,7 +153,10 @@
 # pvestatd measures host memory as MemTotal - MemAvailable, and the ARC is not
 # in MemAvailable, so an uncapped ARC (c_max = RAM - 1 GiB) reads as "used" and
 # auto-ballooning squeezes VMs to their balloon minimum to make room for cache.
-# Opt-in per host; 0 skips the whole block. See the default's comment.
+# Opt-in per host (see the default's comment). Everything is read by ONE probe
+# script, run before and after, covering the live ARC and every boot-chain link
+# that must carry the cap across a reboot: zfs.conf, modprobe's resolution of
+# all of modprobe.d, the kernel cmdline, each initrd, each ESP copy.
 - name: Reject a non-integer ZFS ARC ceiling
   ansible.builtin.assert:
     that: proxmox_zfs_arc_max_mib | string is match('^[0-9]+$')
@@ -162,39 +165,92 @@
     quiet: true
   tags: [zfs_arc]
 
-- name: Read live ZFS ARC parameters
-  ansible.builtin.shell: |
-    set -eu
-    printf 'param %s\n' "$(cat /sys/module/zfs/parameters/zfs_arc_max)"
-    awk '$1 == "c_min" || $1 == "c_max" { print $1, $3 }' /proc/spl/kstat/zfs/arcstats
-  register: proxmox_zfs_arc_before
+# 0 means "not managed", which cannot undo a cap this role already wrote: the
+# file, the initrds and the live module would all keep it behind a green run.
+# Refuse instead of pretending. Matches only OUR marker, so a hand-placed
+# zfs.conf on an unmanaged host (n5pro, #363) is left alone.
+- name: Check for a role-managed zfs.conf on a host with the ARC knob at 0
+  ansible.builtin.command:
+    # argv, not a one-line string: an unquoted YAML scalar ends at " #", which
+    # would cut the pattern off at "proxmox_host,".
+    argv: [grep, -c, "proxmox_host, #362", /etc/modprobe.d/zfs.conf]
+  register: proxmox_zfs_managed_conf
+  changed_when: false
+  failed_when: proxmox_zfs_managed_conf.rc > 1 and 'No such file' not in proxmox_zfs_managed_conf.stderr
+  check_mode: false
+  when: proxmox_zfs_arc_max_mib | int == 0
+  tags: [zfs_arc]
+
+- name: Refuse to leave a managed ARC cap orphaned
+  ansible.builtin.fail:
+    msg: >-
+      proxmox_zfs_arc_max_mib is 0, but /etc/modprobe.d/zfs.conf was written by
+      this role and its cap is still in force (file, initrds and live module).
+      Set a value, or uncap deliberately: remove the file, run
+      `update-initramfs -u -k all`, then write 0 to
+      /sys/module/zfs/parameters/zfs_arc_max or reboot.
+  when:
+    - proxmox_zfs_arc_max_mib | int == 0
+    - proxmox_zfs_managed_conf.rc | default(1) == 0
+  tags: [zfs_arc]
+
+- name: Probe ZFS ARC and its boot chain
+  ansible.builtin.script: zfs-arc-probe.sh
+  register: proxmox_zfs_probe_before
   changed_when: false
   check_mode: false # read-only; the gates and asserts below need real values in --check
   when: proxmox_zfs_arc_max_mib | int > 0
   tags: [zfs_arc]
 
-- name: Derive ZFS ARC ceiling facts
+- name: Parse the ZFS ARC probe
   ansible.builtin.set_fact:
     proxmox_zfs_arc_max_bytes: "{{ (proxmox_zfs_arc_max_mib | int) * 1048576 }}"
-    proxmox_zfs_arc_live: "{{ dict(proxmox_zfs_arc_before.stdout_lines | map('split')) }}"
+    proxmox_zfs_arc_live: "{{ dict(proxmox_zfs_probe_before.stdout_lines | reject('match', '^stale ') | map('split')) }}"
+    proxmox_zfs_stale: "{{ proxmox_zfs_probe_before.stdout_lines | select('match', '^stale ') | map('regex_replace', '^stale ', '') | list }}"
   when: proxmox_zfs_arc_max_mib | int > 0
   tags: [zfs_arc]
 
-# OpenZFS silently IGNORES a zfs_arc_max at or below zfs_arc_min, or at/above
-# physical RAM: the write succeeds and c_max does not move. Refuse those up
-# front, before zfs.conf is written, so a bad value never reaches the initramfs.
+# OpenZFS silently IGNORES a zfs_arc_max below 64 MiB, at or below zfs_arc_min,
+# or at/above physical RAM: the write succeeds and c_max does not move. Refuse
+# those up front, before zfs.conf is written, so a bad value never reaches the
+# initramfs.
 - name: Assert the ZFS ARC ceiling is one OpenZFS will honour
   ansible.builtin.assert:
     that:
+      - proxmox_zfs_arc_max_mib | int > 64
       - proxmox_zfs_arc_max_bytes | int > proxmox_zfs_arc_live.c_min | int
       - proxmox_zfs_arc_max_bytes | int < ansible_facts['memtotal_mb'] * 1048576
     fail_msg: >-
       proxmox_zfs_arc_max_mib={{ proxmox_zfs_arc_max_mib }} is outside what OpenZFS
-      accepts on this host: it must be above c_min
+      accepts on this host: it must be above 64 MiB, above c_min
       ({{ (proxmox_zfs_arc_live.c_min | int / 1048576) | round(0) | int }} MiB) and below
       physical RAM ({{ ansible_facts['memtotal_mb'] }} MiB). OpenZFS would ignore it.
     quiet: true
   when: proxmox_zfs_arc_max_mib | int > 0
+  tags: [zfs_arc]
+
+# The persistence guard. If the host booted AFTER zfs.conf was written and no
+# boot-chain link is stale, the module was loaded with the configured value, so
+# a live value that differs means the cap did NOT survive the reboot. The live
+# write below would otherwise "repair" that every run behind a green recap.
+# Compared against `effective` (what modprobe resolved at probe time, i.e. what
+# booted), not the target: a host_vars value change is not a persistence loss.
+- name: Assert the ARC cap survived the last boot
+  ansible.builtin.assert:
+    that: proxmox_zfs_arc_live.param | int == proxmox_zfs_arc_live.effective | int
+    fail_msg: >-
+      The ARC cap was lost at boot: the host booted after zfs.conf was written
+      and every initrd/ESP copy carries it, yet the live zfs_arc_max is
+      {{ proxmox_zfs_arc_live.param }} instead of {{ proxmox_zfs_arc_live.effective }}.
+      Something overrides it at boot. Check the kernel cmdline and
+      /etc/modprobe.d ordering. Not repairing live: that would hide this every run.
+    quiet: true
+  when:
+    - proxmox_zfs_arc_max_mib | int > 0
+    - proxmox_zfs_arc_live.conf_mtime | int > 0
+    - proxmox_zfs_arc_live.btime | int > proxmox_zfs_arc_live.conf_mtime | int
+    - proxmox_zfs_stale | length == 0
+    - proxmox_zfs_arc_live.effective != 'none'
   tags: [zfs_arc]
 
 - name: Persist ZFS ARC ceiling
@@ -206,62 +262,48 @@
     owner: root
     group: root
     mode: "0644"
+  register: proxmox_zfs_conf
   when: proxmox_zfs_arc_max_mib | int > 0
   tags: [zfs_arc]
 
 # ZFS root loads the zfs module, and its modprobe.d options, from the initramfs,
 # so zfs.conf is inert at boot until every initrd is rebuilt. Deliberately NOT a
-# handler notified by the copy above: a run that fails after the copy (e.g. the
+# handler notified by the copy: a run that fails after the copy (e.g. the
 # proxmox_guests stopped-VM refusal later in this play) drops the handler, and
-# the next run sees zfs.conf unchanged and never notifies again. The cap would
-# then hold at runtime yet vanish at the next boot, silently. Probe durable state
-# instead: any initrd not newer than zfs.conf is stale.
-- name: Find initrds older than zfs.conf
-  ansible.builtin.shell: |
-    set -eu
-    conf=/etc/modprobe.d/zfs.conf
-    # Absent only under --check on a first run (the copy above did not write it).
-    if [ ! -e "$conf" ]; then echo "(zfs.conf not yet written)"; exit 0; fi
-    find /boot -maxdepth 1 -name 'initrd.img-*' ! -newer "$conf" -printf '%f\n'
-  register: proxmox_zfs_stale_initrds
-  changed_when: false
-  check_mode: false # read-only
+# the next run sees zfs.conf unchanged and never notifies again. The probe reads
+# durable state instead. The probe ran before the copy, so a copy that just
+# changed zfs.conf also makes every initrd stale.
+- name: Report the boot-chain verdict
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'zfs.conf changes, so a live run rebuilds every initrd'
+         if (proxmox_zfs_conf.changed | default(false))
+         else ('stale: ' ~ (proxmox_zfs_stale | join(', ')) ~ ', so a live run repairs them'
+               if proxmox_zfs_stale | length > 0
+               else 'every initrd and ESP copy carries the current zfs.conf') }}
   when: proxmox_zfs_arc_max_mib | int > 0
   tags: [zfs_arc]
 
-# proxmox-boot-tool's post-update hook (proxmox-boot-sync) copies the result to
-# the ESPs.
+# proxmox-boot-sync (an update-initramfs post-update hook) refreshes the ESPs.
 - name: Rebuild initramfs so the ARC ceiling survives a reboot
   ansible.builtin.command: update-initramfs -u -k all
   changed_when: true
   when:
     - proxmox_zfs_arc_max_mib | int > 0
-    - proxmox_zfs_stale_initrds.stdout | length > 0
+    - (proxmox_zfs_conf.changed | default(false))
+      or proxmox_zfs_stale | select('match', '^boot:') | list | length > 0
+  register: proxmox_zfs_initramfs
   tags: [zfs_arc]
 
-- name: Re-check initrds against zfs.conf
-  ansible.builtin.shell: |
-    set -eu
-    find /boot -maxdepth 1 -name 'initrd.img-*' ! -newer /etc/modprobe.d/zfs.conf -printf '%f\n'
-  register: proxmox_zfs_stale_after
-  changed_when: false
-  check_mode: false
+# /boot was current but an ESP copy was not, e.g. an earlier sync that skipped a
+# bad ESP with a WARN and exited 0.
+- name: Re-sync ESPs from /boot
+  ansible.builtin.command: proxmox-boot-tool refresh
+  changed_when: true
   when:
     - proxmox_zfs_arc_max_mib | int > 0
-    - not ansible_check_mode
-  tags: [zfs_arc]
-
-- name: Assert every initrd carries the current zfs.conf
-  ansible.builtin.assert:
-    that: proxmox_zfs_stale_after.stdout | length == 0
-    fail_msg: >-
-      initrd(s) still older than /etc/modprobe.d/zfs.conf after update-initramfs:
-      {{ proxmox_zfs_stale_after.stdout_lines | join(', ') }}. The ARC cap holds
-      now but would be lost at the next boot.
-    quiet: true
-  when:
-    - proxmox_zfs_arc_max_mib | int > 0
-    - not ansible_check_mode
+    - proxmox_zfs_initramfs is skipped
+    - proxmox_zfs_stale | select('match', '^esp:') | list | length > 0
   tags: [zfs_arc]
 
 # The runtime write makes the cap effective now rather than at the next boot.
@@ -273,45 +315,55 @@
   changed_when: true
   when:
     - proxmox_zfs_arc_max_mib | int > 0
-    # `| int` on BOTH sides: the facts are sysfs strings while the target is a
-    # native int, and str != int is always true (measured: the first apply's
-    # assert went red on an ARC that HAD adopted the cap).
+    # `| int` on BOTH sides: the facts are strings while the target is a native
+    # int, and str != int is always true (measured: the first apply's assert
+    # went red on an ARC that HAD adopted the cap).
     - proxmox_zfs_arc_live.param | int != proxmox_zfs_arc_max_bytes | int
       or proxmox_zfs_arc_live.c_max | int != proxmox_zfs_arc_max_bytes | int
   tags: [zfs_arc]
 
-# The guard: the parameter file accepting a value proves nothing (see above);
-# arcstats c_max is the ARC's own view of its ceiling.
-- name: Re-read ZFS ARC parameters
-  ansible.builtin.shell: |
-    set -eu
-    printf 'param %s\n' "$(cat /sys/module/zfs/parameters/zfs_arc_max)"
-    awk '$1 == "c_min" || $1 == "c_max" { print $1, $3 }' /proc/spl/kstat/zfs/arcstats
-  register: proxmox_zfs_arc_after
+- name: Re-probe ZFS ARC and its boot chain
+  ansible.builtin.script: zfs-arc-probe.sh
+  register: proxmox_zfs_probe_after
   changed_when: false
+  when:
+    - proxmox_zfs_arc_max_mib | int > 0
+    # --check skipped every write above, so an unconverged host would fail the
+    # assert below on writes that never happened. Check mode asserts only when
+    # the host was already converged before the run.
+    - not ansible_check_mode
+      or (proxmox_zfs_stale | length == 0
+          and not (proxmox_zfs_conf.changed | default(false))
+          and proxmox_zfs_arc_live.param | int == proxmox_zfs_arc_max_bytes | int
+          and proxmox_zfs_arc_live.c_max | int == proxmox_zfs_arc_max_bytes | int)
   check_mode: false
-  when: proxmox_zfs_arc_max_mib | int > 0
   tags: [zfs_arc]
 
-- name: Assert the ARC adopted the ceiling
+# The guard. The parameter file accepting a value proves nothing (OpenZFS
+# ignores bad values silently): arcstats c_max is the ARC's own view, and the
+# rest proves the NEXT boot gets the same value.
+- name: Assert the ARC cap is in force now and at the next boot
   ansible.builtin.assert:
     that:
       - _after.param | int == proxmox_zfs_arc_max_bytes | int
       - _after.c_max | int == proxmox_zfs_arc_max_bytes | int
+      - _after.effective == proxmox_zfs_arc_max_bytes | string
+      - _after.cmdline_override == 'no'
+      - _stale | length == 0
     fail_msg: >-
-      ARC did not adopt zfs_arc_max={{ proxmox_zfs_arc_max_bytes }}:
-      parameter={{ _after.param }}, arcstats c_max={{ _after.c_max }}.
-      OpenZFS ignored the value; the cap is not in force.
-    success_msg: "ARC c_max = {{ proxmox_zfs_arc_max_mib }} MiB"
+      ARC cap {{ proxmox_zfs_arc_max_bytes }} not fully in force.
+      Now: parameter={{ _after.param }}, arcstats c_max={{ _after.c_max }}.
+      Next boot: modprobe resolves zfs_arc_max={{ _after.effective }} (another
+      /etc/modprobe.d file sorting after zfs.conf wins),
+      cmdline override={{ _after.cmdline_override }},
+      stale boot-chain items={{ _stale | join(', ') or 'none' }}.
+    success_msg: "ARC c_max = {{ proxmox_zfs_arc_max_mib }} MiB, now and at the next boot"
   vars:
-    _after: "{{ dict(proxmox_zfs_arc_after.stdout_lines | map('split')) }}"
+    _after: "{{ dict(proxmox_zfs_probe_after.stdout_lines | reject('match', '^stale ') | map('split')) }}"
+    _stale: "{{ proxmox_zfs_probe_after.stdout_lines | select('match', '^stale ') | list }}"
   when:
     - proxmox_zfs_arc_max_mib | int > 0
-    # --check skips the live write, so an unconverged host would fail here on a
-    # write that never happened. Assert in check mode only when already converged.
-    - not ansible_check_mode
-      or (proxmox_zfs_arc_live.param | int == proxmox_zfs_arc_max_bytes | int
-          and proxmox_zfs_arc_live.c_max | int == proxmox_zfs_arc_max_bytes | int)
+    - proxmox_zfs_probe_after is not skipped
   tags: [zfs_arc]
 
 # --- GPU sharing (LXC device passthrough) ---

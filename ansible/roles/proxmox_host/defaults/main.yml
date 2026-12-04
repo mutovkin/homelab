@@ -2,14 +2,18 @@
 # defaults for proxmox_host role
 proxmox_enterprise_repo: false
 proxmox_zfs_scrub_schedule: monthly
-# ZFS ARC ceiling in MiB, per-host opt-in (#362). 0 = leave the module alone,
-# which on OpenZFS 2.3+ means c_max = all RAM minus 1 GiB. The ARC is NOT part
-# of the kernel's MemAvailable, so pvestatd counts it as used memory and
-# auto-ballooning shrinks VMs to make room for a cache. Writes
-# /etc/modprobe.d/zfs.conf (rebuilt into the initramfs: ZFS-root hosts load the
-# module from there) and applies the value live. Must exceed zfs_arc_min
-# (default RAM/32), or OpenZFS ignores it; the role asserts c_max took the value.
-# Setting it back to 0 does NOT remove an existing zfs.conf.
+# ZFS ARC ceiling in MiB, per-host opt-in (#362). 0 = not managed: the role
+# writes nothing, and the module keeps whatever it booted with (OpenZFS 2.3+
+# default c_max = all RAM minus 1 GiB, unless a hand-placed zfs.conf says
+# otherwise). The ARC is NOT part of the kernel's MemAvailable, so pvestatd
+# counts it as used memory and auto-ballooning shrinks VMs to make room for a
+# cache. A value writes /etc/modprobe.d/zfs.conf, rebuilds every initrd (ZFS
+# root loads the module from there) and verifies the ESP copies, applies the
+# value live, and asserts it holds now and at the next boot. It must be above
+# 64 MiB and zfs_arc_min (default RAM/32) and below RAM, or OpenZFS ignores it.
+# Going back to 0 after the role has written zfs.conf FAILS the run instead of
+# leaving the cap in place behind a green recap; the fail message says how to
+# uncap.
 proxmox_zfs_arc_max_mib: 0
 gpu_sharing:
   enabled: false
