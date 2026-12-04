@@ -625,6 +625,18 @@ Hard-won lessons — check here before debugging from scratch.
   fresh CT was reachable from ONE operator platform until `common` repaired it; and the
   hookscript start gate must be seen to REFUSE (NAS unreachable, missing bind source)
   before it counts. See [docs/n5pro.md — Workbench CTs](docs/n5pro.md#workbench-cts).
+- **The ZFS ARC is "used" memory to pvestatd, so auto-ballooning starves VMs to feed
+  a cache.** pvestatd measures `MemTotal - MemAvailable`, and the ARC is not in
+  MemAvailable. With OpenZFS's newer all-RAM-minus-1-GiB default ceiling, the ARC
+  pushes the host past the 80% ballooning target, and pvestatd shrinks ballooned VMs
+  to their `balloon:` floor. Measured on eq12: HAOS squeezed to 2 GiB, add-ons
+  OOM-killed (#362). Give important VMs fixed memory (no `balloon:`) and cap the ARC
+  with `proxmox_zfs_arc_max_mib`. That cap is a boot-time option, so it must reach
+  every initrd AND every proxmox-boot-tool ESP copy. The role probes that durable
+  chain rather than notifying a handler a failed run can drop, and a persistence
+  guard stops the live sysfs write from silently "healing" a cap lost at boot.
+  Writing 0 at runtime does NOT uncap: OpenZFS ignores 0 and `c_max` stays put. See
+  [docs/solutions/integration-issues/zfs-arc-counted-as-used-memory-starves-ballooned-vms.md](docs/solutions/integration-issues/zfs-arc-counted-as-used-memory-starves-ballooned-vms.md).
 - **Reordering PATH on a managed host can move Ansible's interpreter.** Ubuntu 26.04 is
   not in ansible-core's distro map, so discovery resolves a bare `python3` from PATH; the
   `linuxbrew` role's first revision (#258) put its prefix ahead of `/usr/bin` and discovery

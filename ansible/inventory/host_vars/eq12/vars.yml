@@ -23,6 +23,13 @@ total_ram_gb: 16
 # Storage
 zfs_pool: rpool
 data_mount: /data
+# ZFS ARC ceiling (#362). Uncapped, the ARC may grow to 14.4 GiB here, and
+# pvestatd counts it as "used". That made auto-ballooning shrink the HA VM to
+# its minimum until HAOS OOM-killed add-ons. Running guests take 10 GiB (VM 100
+# 6, CT 101 4; CTs 102/104 are stopped), the host ~1.5, of 15.4 GiB usable.
+# 3 GiB still caches the working set (~119 GB used of 1.86 TB), and the ARC
+# shrinks below its ceiling under real pressure if the stopped CTs start.
+proxmox_zfs_arc_max_mib: 3072
 
 # Network
 proxmox_bridge: vmbr0
@@ -34,12 +41,20 @@ proxmox_vms:
   - vmid: 100
     name: ha
     cores: 2
-    memory: 4096
+    # 6 GiB fixed (#362): at 4 GiB HAOS ran with ~330 MB free (measured
+    # 2026-12-03), one add-on away from its OOM killer. Live-reconciled, but only
+    # on a STOPPED VM (no memory hotplug): the role refuses while it runs.
+    memory: 6144
     # Everything below is pinned to the LIVE VM (qm config 100, 2026-08-16) so a
     # from-scratch rebuild matches the running guest (#87). All of it is
     # create-time-only (provisioning is update:false, #86), so the live VM is
     # untouched by adding it here.
-    balloon: 2048
+    # No `balloon:` (#362). The live VM has had none since the ballooning
+    # incident, so its balloon target equals `memory` (fixed allocation). With
+    # `balloon: 2048`, pvestatd shrank HAOS to 2 GiB whenever the host passed
+    # 80% "used" (ZFS ARC included), and HAOS then OOM-killed add-ons. Do not
+    # reintroduce it: a rebuild would bring the bug back. Re-pinned to live via
+    # qm config 100, 2026-12-03.
     cpu: host
     # Quoted deliberately: the module param is type=str, and the YAML bool trap
     # (`agent: yes`) would send the string "True" instead of "1".
