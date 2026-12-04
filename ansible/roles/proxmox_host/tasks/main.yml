@@ -176,7 +176,12 @@
   ansible.builtin.shell: |
     set -eu
     f=/etc/modprobe.d/zfs.conf
-    if [ -e "$f" ] && grep -qF 'proxmox_host, #362' "$f"; then echo managed; else echo unmanaged; fi
+    [ -e "$f" ] || { echo unmanaged; exit 0; }
+    # grep exit 2 (unreadable, a directory) must fail the task, not read as
+    # "no marker" inside an `if` and skip the guard.
+    rc=0; grep -qF 'proxmox_host, #362' "$f" || rc=$?
+    [ "$rc" -le 1 ] || exit "$rc"
+    if [ "$rc" -eq 0 ]; then echo managed; else echo unmanaged; fi
   register: proxmox_zfs_managed_conf
   changed_when: false
   check_mode: false
@@ -376,7 +381,9 @@
       - _stale | length == 0
       # A passing ESP compare prints nothing, and neither does a skipped one.
       # ZFS root on UEFI boots only through proxmox-boot-tool's ESPs, so at
-      # least one must have actually been compared.
+      # least one must have actually been compared. UEFI only: a legacy-BIOS
+      # ZFS host that lost proxmox-boot-uuids would pass this unseen (no such
+      # host in the fleet today).
       - _after.root_fs != 'zfs' or not _efi or _after.esp_checked | int >= 1
     fail_msg: >-
       ARC cap {{ proxmox_zfs_arc_max_bytes }} not fully in force.
