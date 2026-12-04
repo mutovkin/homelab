@@ -11,6 +11,9 @@
 #   effective <bytes|none> zfs_arc_max as modprobe resolves ALL of modprobe.d
 #                          (last wins, so another file can override zfs.conf)
 #   cmdline_override <yes|no>  zfs.zfs_arc_max= on the kernel cmdline beats both
+#   root_fs <fstype>       of /; zfs root on UEFI boots through proxmox-boot-tool
+#   esp_checked <n>        ESPs actually compared (0 = none; a passing compare
+#                          prints nothing else, so this is the proof it ran)
 #   stale <what>           one line per boot-chain item that does not carry the
 #                          current zfs.conf (zero lines = chain is converged)
 set -eu
@@ -33,7 +36,10 @@ else
 fi
 echo "conf_mtime $conf_mtime"
 
-effective=$(modprobe -c | awk '
+# modprobe -c on its own line: piped straight into awk, a failure would be
+# masked (awk still prints "none" and the pipeline exits 0).
+mconf=$(modprobe -c)
+effective=$(printf '%s\n' "$mconf" | awk '
   $1 == "options" && $2 == "zfs" {
     for (i = 3; i <= NF; i++) if ($i ~ /^zfs_arc_max=/) { split($i, kv, "="); v = kv[2] }
   }
@@ -46,9 +52,12 @@ else
   echo "cmdline_override no"
 fi
 
+root_fs=$(findmnt -no FSTYPE /)
+echo "root_fs $root_fs"
+
 # Nothing to compare against until the role has written zfs.conf (first run
 # under --check). The role treats a pending copy as "rebuild needed" itself.
-[ -e "$conf" ] || exit 0
+if [ ! -e "$conf" ]; then echo "esp_checked 0"; exit 0; fi
 
 # Every installed kernel's initrd must be newer than zfs.conf. The set comes
 # from linux-version (what `update-initramfs -k all` rebuilds), NOT from a
@@ -72,8 +81,11 @@ done
 # (proxmox-boot-sync -> proxmox-boot-tool refresh) skips a bad ESP with a WARN
 # and still exits 0, so compare each ESP initrd byte-for-byte with /boot.
 uuids=/etc/kernel/proxmox-boot-uuids
-[ -s "$uuids" ] || exit 0
-while read -r u; do
+checked=0
+if [ -s "$uuids" ]; then
+# `|| [ -n "$u" ]`: read returns non-zero on a last line without a newline,
+# which would silently drop that ESP.
+while read -r u || [ -n "$u" ]; do
   [ -n "$u" ] || continue
   d=$(mktemp -d)
   # Private mount namespace: the read-only mount vanishes with the subshell
@@ -81,7 +93,9 @@ while read -r u; do
   unshare -m sh -eu -c '
     mount -o ro "/dev/disk/by-uuid/$1" "$2"
     found=0
-    for e in "$2"/EFI/proxmox/*/initrd.img-*; do
+    # systemd-boot mode keeps kernels under EFI/proxmox/<kver>/, GRUB mode at
+    # the ESP root (proxmox-boot-tool zz-proxmox-boot): check both.
+    for e in "$2"/EFI/proxmox/*/initrd.img-* "$2"/initrd.img-*; do
       [ -e "$e" ] || continue
       found=1
       v=${e##*/initrd.img-}
@@ -90,4 +104,7 @@ while read -r u; do
     [ "$found" = 1 ] || echo "stale esp:$1(no-initrds)"
   ' sh "$u" "$d"
   rmdir "$d"
+  checked=$((checked + 1))
 done < "$uuids"
+fi
+echo "esp_checked $checked"

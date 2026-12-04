@@ -9,12 +9,15 @@ proxmox_zfs_scrub_schedule: monthly
 # counts it as used memory and auto-ballooning shrinks VMs to make room for a
 # cache. A value writes /etc/modprobe.d/zfs.conf, rebuilds every initrd (ZFS
 # root loads the module from there) and verifies the ESP copies, applies the
-# value live, and asserts it holds now and at the next boot. It must be above
-# 64 MiB and zfs_arc_min (default RAM/32) and below RAM, or OpenZFS ignores it.
+# value live, and asserts it holds now and at the next boot. It must be at
+# least 64 MiB, above zfs_arc_min (default RAM/32) and below RAM, or OpenZFS
+# ignores it.
 # Going back to 0 after the role has written zfs.conf FAILS the run instead of
 # leaving the cap in place behind a green recap; the fail message says how to
 # uncap.
 proxmox_zfs_arc_max_mib: 0
+# Internal: the keys zfs-arc-probe.sh emits. The parse selects only these.
+proxmox_zfs_probe_keys: '^(param|c_min|c_max|btime|conf_mtime|effective|cmdline_override|root_fs|esp_checked) '
 gpu_sharing:
   enabled: false
 # Extra kernel cmdline parameters appended to /etc/kernel/cmdline (UEFI+ZFS via
