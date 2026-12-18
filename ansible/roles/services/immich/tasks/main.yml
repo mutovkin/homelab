@@ -1,8 +1,188 @@
 ---
-- name: Deploy Immich via the shared service pipeline
-  ansible.builtin.include_role:
-    name: services/_deploy
+# Immich (#368). Order matters:
+#   config asserts -> NFS export preflight -> local state dirs -> claim probe (pre) ->
+#   firewall from the pre claim -> heal unit -> _deploy -> readiness -> post-deploy
+#   checks (archive lock, landed version), in a block whose always: runs
+#   claim probe (post) -> firewall from the post claim, even when a check fails.
+# The claim probe and the firewall render each have ONE definition (claim.yml,
+# firewall.yml), the navidrome pattern (#342).
+
+# --- Config asserts (by name; never print a value) ---
+- name: Assert Immich configuration
+  ansible.builtin.assert:
+    that:
+      - immich_nfs_exports.data | default('') | string is match('^/[^ ]+$')
+      - immich_nfs_exports.photos | default('') | string is match('^/[^ ]+$')
+      - immich_nfs_exports.data != immich_nfs_exports.photos
+      # Neither share may contain the other: a writable parent would undo the lock.
+      - not (immich_nfs_exports.photos ~ '/').startswith(immich_nfs_exports.data ~ '/')
+      - not (immich_nfs_exports.data ~ '/').startswith(immich_nfs_exports.photos ~ '/')
+      - immich_photos_mount is match('^/[A-Za-z0-9_/-]+$')
+      - immich_version is match('^v[0-9]+(\.[0-9]+){0,2}$')
+      - immich_firewall.always | default([]) | length > 0
+    fail_msg: >-
+      Immich config invalid: immich_nfs_exports.data and .photos must be two distinct
+      absolute paths, neither inside the other (host_vars; README "TrueNAS shares");
+      immich_version must be a version tag such as v3 (never `release`); and
+      immich_firewall.always must list at least one source in host_vars.
+    quiet: true
+
+# Upstream: "Please use only the characters A-Za-z0-9" — the password is embedded in a
+# connection URL, and env.j2 single-quotes it.
+- name: Assert the database password is vaulted and alphanumeric
+  ansible.builtin.assert:
+    that:
+      - vault_immich_db_password is defined
+      - vault_immich_db_password | string is match('^[A-Za-z0-9]{24,}$')
+    fail_msg: >-
+      vault_immich_db_password must be defined in host_vars vault.yml: at least 24
+      characters, letters and digits only.
+    quiet: true
+
+# --- NFS export preflight: both shares must be published to this CT ---
+- name: Read the TrueNAS NFS export list
+  ansible.builtin.command:
+    cmd: showmount -e {{ truenas_hostonly_ip }}
+  register: immich_showmount
+  changed_when: false
+  check_mode: false
+
+# Exact path match AND one of this host's addresses as an exact entry of the line's
+# client list (a trailing /32 stripped), so a share published to another client only
+# never passes.
+- name: Assert each export is published to this host (exact path match)
+  ansible.builtin.assert:
+    that:
+      - immich_nfs_exports[item] in immich_listed_exports
+      - >-
+        ansible_facts.all_ipv4_addresses
+        | intersect(immich_listed_exports[immich_nfs_exports[item]] | default('')
+                    | split(',') | map('regex_replace', '/32$', '') | list)
+        | length > 0
+    fail_msg: >-
+      TrueNAS does not export {{ immich_nfs_exports[item] }} to this host
+      ({{ ansible_facts.all_ipv4_addresses | join(', ') }}). Create or enable the share,
+      with this host's vmbr2 address in its Networks (README.md, "TrueNAS shares").
+    quiet: true
+  loop: "{{ immich_nfs_exports.keys() | list }}"
   vars:
-    svc: immich
-    svc_data_dirs:
-      - "{{ data_mount }}/immich/upload"
+    immich_export_lines: "{{ immich_showmount.stdout_lines[1:] | map('split') | select | list }}"
+    immich_listed_exports: >-
+      {{ dict(immich_export_lines | map('first') | zip(immich_export_lines | map('last'))) }}
+
+# --- CT-local state: database and model cache, never NFS ---
+# Only the parent is created here. Docker creates the two bind sources beneath it on
+# first start, and the postgres entrypoint then takes ownership of its data directory;
+# managing either from Ansible would fight that on every run.
+- name: Create the Immich local state directory
+  ansible.builtin.file:
+    path: "{{ immich_root_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# --- Claim probe before the deploy (tasks/claim.yml) ---
+- name: Probe the claim state before the deploy
+  ansible.builtin.include_tasks: claim.yml
+  vars:
+    immich_claim_phase: pre
+
+# --- Firewall from the pre-deploy claim: the port is never published unscoped ---
+- name: Render the firewall from the pre-deploy claim
+  ansible.builtin.include_tasks: firewall.yml
+  vars:
+    immich_claim_phase: pre
+
+# --- Boot heal ---
+- name: Install the immich NFS self-heal script
+  ansible.builtin.template:
+    src: immich-nfs-heal.sh.j2
+    dest: /usr/local/bin/immich-nfs-heal.sh
+    mode: "0755"
+
+- name: Install the immich NFS self-heal systemd unit
+  ansible.builtin.template:
+    src: immich-nfs-heal.service.j2
+    dest: /etc/systemd/system/immich-nfs-heal.service
+    mode: "0644"
+  register: immich_heal_unit
+
+# --check cannot enable a unit it did not write: on a first dry run the file does not
+# exist yet. Narrow gate, so a converged host still dry-runs the enable for real.
+- name: Enable the immich NFS self-heal unit (runs at every boot)
+  ansible.builtin.systemd_service:
+    name: immich-nfs-heal.service
+    enabled: true
+    daemon_reload: "{{ immich_heal_unit.changed }}"
+  when: not (ansible_check_mode and immich_heal_unit is changed)
+
+# --- Deploy, readiness and post-deploy checks ---
+- name: Deploy Immich, then re-derive the proxy grant from the running instance
+  block:
+    - name: Deploy Immich via the shared service pipeline
+      ansible.builtin.include_role:
+        name: services/_deploy
+      vars:
+        svc: immich
+
+    # First start on a fresh database runs every migration; allow for it.
+    - name: Wait for Immich to answer /api/server/ping
+      ansible.builtin.uri:
+        url: "http://localhost:{{ immich_port }}/api/server/ping"
+        status_code: 200
+      register: immich_ping
+      until: immich_ping is succeeded
+      retries: 60
+      delay: 5
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Verify the archive lock and both NFS mounts
+      ansible.builtin.include_tasks: archive_lock.yml
+      when: not ansible_check_mode
+
+    - name: Read the landed Immich version
+      ansible.builtin.uri:
+        url: "http://localhost:{{ immich_port }}/api/server/version"
+        return_content: true
+      register: immich_landed_version
+      changed_when: false
+      # Informational only: an API change in a future release must not fail the deploy.
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Report the landed Immich version (for the README record)
+      ansible.builtin.debug:
+        msg: "Immich running {{ immich_landed_version.json | default('version unreadable') }}"
+      when: not ansible_check_mode
+
+  # ALWAYS on a real apply: grants once an admin exists, and withdraws the grant when
+  # the instance came up on an empty database.
+  always:
+    - name: Probe the claim state after the deploy
+      ansible.builtin.include_tasks: claim.yml
+      vars:
+        immich_claim_phase: post
+      when: not ansible_check_mode
+
+    - name: Render the firewall from the post-deploy claim
+      ansible.builtin.include_tasks: firewall.yml
+      vars:
+        immich_claim_phase: post
+      when: not ansible_check_mode
+
+- name: Explain why the reverse proxy is withheld
+  ansible.builtin.debug:
+    msg: >-
+      {% if immich_claim_probe is succeeded and (immich_claim_probe.stdout | default('') | trim) == '0' %}
+      Immich has NO users: the reverse proxy is withheld (fails closed). From the operator
+      subnet open http://{{ ansible_host | default(inventory_hostname) }}:{{ immich_port }},
+      register the admin account, then re-run this deploy.
+      {% else %}
+      The user-count probe FAILED or did not run (not a zero count): the reverse proxy is
+      withheld. Read the probe result above before creating an account.
+      {% endif %}
+  when:
+    - not ansible_check_mode
+    - not immich_claimed | bool

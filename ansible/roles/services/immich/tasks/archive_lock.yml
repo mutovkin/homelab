@@ -1,0 +1,131 @@
+---
+# The photo archive must be unwritable from Immich (#368). Two independent locks:
+#   client — the docker NFS volume is mounted `ro`, and bound `:ro` into the container
+#   server — the TrueNAS share itself is Read Only
+# The client lock is proven on EVERY deploy; the server lock only on request
+# (-e immich_prove_server_lock=true), because proving it needs a read-write mount attempt.
+# /proc is read with `cat` and parsed here: the image is not guaranteed to ship findmnt.
+# mountinfo fields: [4] mount point, [5] per-mount options, then after the " - "
+# separator the filesystem type.
+- name: Read the mount table inside immich-server
+  ansible.builtin.command:
+    argv: [docker, exec, immich-server, cat, /proc/self/mountinfo]
+  register: immich_mountinfo
+  changed_when: false
+
+- name: Derive how the archive and the media location are mounted
+  ansible.builtin.set_fact:
+    immich_mounts: >-
+      {%- set out = {} -%}
+      {%- for line in immich_mountinfo.stdout_lines -%}
+      {%- set f = line.split() -%}
+      {%- if f | length > 6 and f[4] in [immich_photos_mount, '/data'] and ' - ' in line -%}
+      {%- set _ = out.update({f[4]: {'opts': f[5].split(','), 'fstype': line.split(' - ')[1].split()[0]}}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Assert the archive is a read-only NFS mount and the media location is NFS
+  ansible.builtin.assert:
+    that:
+      - immich_photos_mount in immich_mounts
+      - immich_mounts[immich_photos_mount].fstype is match('^nfs4?$')
+      - "'ro' in immich_mounts[immich_photos_mount].opts"
+      # /data on anything but NFS means uploads are landing on CT-local disk.
+      - "'/data' in immich_mounts"
+      - immich_mounts['/data'].fstype is match('^nfs4?$')
+      - "'rw' in immich_mounts['/data'].opts"
+    fail_msg: >-
+      Mounts inside immich-server are wrong: {{ immich_photos_mount }} must be NFS and
+      read-only, /data must be NFS and read-write. Measured: {{ immich_mounts }}.
+    quiet: true
+
+# The write is expected to FAIL. Should it ever succeed, the probe file is removed again
+# and the deploy fails: the archive was writable, which is the defect this exists to catch.
+- name: Attempt a write into the archive from inside the container (must be refused)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - immich-server
+      - sh
+      - -c
+      - f="$1/.immich-write-probe-$$"; if touch "$f" 2>/dev/null; then rm -f "$f"; echo WRITABLE; else echo refused; fi
+      - sh
+      - "{{ immich_photos_mount }}"
+  register: immich_write_probe
+  changed_when: false
+
+- name: Assert the container could not write into the archive
+  ansible.builtin.assert:
+    that:
+      - immich_write_probe.stdout | trim == 'refused'
+    fail_msg: >-
+      immich-server was able to create a file under {{ immich_photos_mount }} (the probe
+      file has been removed). The archive must be read-only: check the volume's mount
+      options and the `:ro` on the bind in compose.yaml.
+    quiet: true
+
+- name: Count entries at the archive root, as the container sees it
+  ansible.builtin.command:
+    argv: [docker, exec, immich-server, sh, -c, 'ls -A "$1" | wc -l', sh, "{{ immich_photos_mount }}"]
+  register: immich_photos_count
+  changed_when: false
+
+- name: Assert the archive is mounted and non-empty
+  ansible.builtin.assert:
+    that:
+      - immich_photos_count.stdout | trim | int > 0
+    fail_msg: >-
+      {{ immich_photos_mount }} is empty inside immich-server. An external-library scan
+      against an empty mount would mark every asset offline. Check the TrueNAS share.
+    quiet: true
+
+# --- Server-side lock, on request only ---
+# Mounts the SAME export read-write on the CT and tries one write. A correctly
+# configured share makes TrueNAS refuse it (EROFS) even though the client asked for rw.
+- name: Prove TrueNAS itself refuses writes to the archive
+  when: immich_prove_server_lock | bool
+  block:
+    - name: Create a temporary mount point for the server-lock probe
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: immich-lock-probe-
+      register: immich_lock_dir
+
+    - name: Mount the archive export read-write and attempt one write
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          mount -t nfs4 -o rw,soft,timeo=100,retrans=3 "{{ truenas_hostonly_ip }}:{{ immich_nfs_exports.photos }}" "{{ immich_lock_dir.path }}"
+          f="{{ immich_lock_dir.path }}/.immich-server-lock-probe-$$"
+          if touch "$f" 2>/dev/null; then rm -f "$f"; echo WRITABLE; else echo refused; fi
+          umount "{{ immich_lock_dir.path }}"
+        executable: /bin/bash
+      register: immich_server_lock_probe
+      changed_when: false
+
+    - name: Assert TrueNAS refused the write
+      ansible.builtin.assert:
+        that:
+          - immich_server_lock_probe.stdout | trim == 'refused'
+        fail_msg: >-
+          TrueNAS accepted a write to {{ immich_nfs_exports.photos }} from this host (the
+          probe file has been removed). Set the share to Read Only (README "TrueNAS shares").
+        quiet: true
+  always:
+    - name: Make sure the probe mount is gone
+      ansible.builtin.command:
+        argv: [umount, "{{ immich_lock_dir.path }}"]
+      register: immich_lock_umount
+      changed_when: immich_lock_umount.rc == 0
+      failed_when: false
+      when: immich_lock_dir.path is defined
+
+    # rmdir, NEVER a recursive delete: if the unmount failed, this directory IS the
+    # archive, and rmdir refuses a non-empty directory or a live mount point.
+    - name: Remove the temporary mount point
+      ansible.builtin.command:
+        argv: [rmdir, "{{ immich_lock_dir.path }}"]
+      changed_when: false
+      when: immich_lock_dir.path is defined

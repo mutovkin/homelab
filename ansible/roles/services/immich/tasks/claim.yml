@@ -1,0 +1,48 @@
+---
+# Claim probe: the ONE definition of "does this instance have an admin yet", included
+# before and after the deploy (the navidrome pattern, #342). Sets:
+#   immich_claim_container  docker_container_info of the database container
+#   immich_claim_probe      the raw probe result
+#   immich_claimed          the affirmative-allow verdict
+# Read through the database container's own environment, so no credential is ever a
+# task argument. A stopped or absent container reads as not claimed.
+- name: Inspect the Immich database container ({{ immich_claim_phase }})
+  community.docker.docker_container_info:
+    name: immich-postgres
+  register: immich_claim_container
+  check_mode: false
+
+- name: Count Immich users ({{ immich_claim_phase }})
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - --env
+      - IMMICH_PROBE_SQL={{ immich_claim_probe_sql }}
+      - immich-postgres
+      - sh
+      - -c
+      - psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tAc "$IMMICH_PROBE_SQL"
+  register: immich_claim_probe
+  changed_when: false
+  check_mode: false
+  # A transient docker exec failure must not revoke a claimed instance's grant: retry
+  # briefly, then fail closed.
+  until: immich_claim_probe is succeeded
+  retries: 3
+  delay: 2
+  # ignore_errors (not failed_when: false) so `failed` stays readable (CLAUDE.md).
+  ignore_errors: true
+  when:
+    - immich_claim_container.exists
+    - immich_claim_container.container.State.Running
+
+# Affirmative-allow: claimed ONLY on a successful probe returning an integer >= 1.
+# Skipped, failed, empty or non-numeric output all mean "not claimed".
+- name: Derive the claim state ({{ immich_claim_phase }})
+  ansible.builtin.set_fact:
+    immich_claimed: >-
+      {{ (immich_claim_probe is not skipped)
+         and (immich_claim_probe is succeeded)
+         and (immich_claim_probe.stdout | default('') | trim is match('^[0-9]+$'))
+         and ((immich_claim_probe.stdout | default('0') | trim | int) >= 1) }}
