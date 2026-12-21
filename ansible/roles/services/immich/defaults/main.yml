@@ -4,12 +4,12 @@
 # Published host port (the container listens on 2283 too).
 immich_port: 2283
 
-# Image tag family for immich-server and immich-machine-learning (`<family>` and
-# `<family>-rocm`). Upstream's example.env pins the MAJOR (`IMMICH_VERSION=v4`), and so
-# does this role: `release` floats across majors, and the next major changes the database
-# image's PostgreSQL major, which is a migration to plan rather than a tag to receive.
-# Bump it together with the two digest pins in files/compose.yaml (README "Bumping").
-immich_version: v4
+# Image tag for immich-server and immich-machine-learning (`<tag>` and `<tag>-rocm`).
+# An EXACT release. Upstream's example.env pins only the major (`IMMICH_VERSION=v4`),
+# but `_deploy` pulls on every run, so a floating tag would let any services deploy land
+# a new release and run its one-way database migrations unannounced. Bump it together
+# with the two digest pins in files/compose.yaml (README "Bumping").
+immich_version: v4.0.0
 
 # TrueNAS exports (README "TrueNAS shares"). EMPTY on purpose: the paths are per-host in
 # inventory, and the role asserts both are set. Each value is the volume's device path
@@ -52,7 +52,10 @@ immich_firewall:
 
 # Falsification hooks ONLY — never set in inventory.
 # SQL the claim probe runs; point it at a nonexistent table to prove the grant is withheld.
-immich_claim_probe_sql: 'select count(*) from "user"'
+immich_claim_probe_sql: 'select count(*) from "user" where "isAdmin" and "deletedAt" is null'
+# Export the server-lock probe aims at. Aim it at the read-write DATA export (-e) to see
+# the probe report WRITABLE and the assert fail.
+immich_lock_probe_export: "{{ immich_nfs_exports.photos }}"
 # Set true (-e) to ALSO prove the server-side lock: the role mounts the photos export
 # read-WRITE on the CT, attempts one write, and requires TrueNAS itself to refuse it.
 immich_prove_server_lock: false

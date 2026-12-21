@@ -21,8 +21,8 @@
 services:
   immich-server:
     container_name: immich-server
-    # Major-pinned tag family (upstream example.env: IMMICH_VERSION=v4), not `release`,
-    # which floats across majors.
+    # An exact release (README "Watchtower posture"): neither `release`, which floats
+    # across majors, nor the `v4` family, which `pull: always` would move on any deploy.
     image: "ghcr.io/immich-app/immich-server:${IMMICH_VERSION:?required}"
     restart: unless-stopped
     security_opt:
@@ -30,9 +30,9 @@ services:
       - "no-new-privileges:true"
     labels:
       # Stateful and schema-migrating: every release runs one-way postgres migrations
-      # against the photo library. "enable" keeps it in scan scope so new versions are
-      # reported; "monitor-only" stops Watchtower applying them. Update deliberately
-      # via `task deploy:service -- --tags immich`, after a DB dump (#83).
+      # against the photo library. "enable" keeps it counted in scanned=N and
+      # "monitor-only" stops Watchtower touching it; the exact tag means it reports
+      # nothing. Update deliberately: bump immich_version after a DB dump (#83).
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.monitor-only=true"
     ports:
@@ -87,8 +87,8 @@ services:
       - "no-new-privileges:true"
     labels:
       # Stateless itself, but Immich requires server and ML to run the same release —
-      # auto-updating one alone breaks lockstep. Reported, never auto-updated; it moves
-      # together with immich-server on a deliberate deploy (#83).
+      # auto-updating one alone breaks lockstep. Never auto-updated; it moves together
+      # with immich-server on a deliberate immich_version bump (#83).
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.monitor-only=true"
     environment:

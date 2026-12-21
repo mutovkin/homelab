@@ -1,16 +1,28 @@
 ---
 # Claim probe: the ONE definition of "does this instance have an admin yet", included
 # before and after the deploy (the navidrome pattern, #342). Sets:
-#   immich_claim_container  docker_container_info of the database container
+#   immich_claim_container  whether the database container is running
 #   immich_claim_probe      the raw probe result
 #   immich_claimed          the affirmative-allow verdict
 # Read through the database container's own environment, so no credential is ever a
 # task argument. A stopped or absent container reads as not claimed.
-- name: Inspect the Immich database container ({{ immich_claim_phase }})
-  community.docker.docker_container_info:
-    name: immich-postgres
+#
+# `docker inspect -f`, NOT docker_container_info: that module registers the whole
+# inspect, and Config.Env carries POSTGRES_PASSWORD, which a `-v` run then prints in
+# the ok result, twice per deploy (#368 review; same class as #260). This returns one
+# word. rc != 0 means the container does not exist.
+- name: Check whether the Immich database container is running ({{ immich_claim_phase }})
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - "{{ '{{.State.Running}}' }}"
+      - immich-postgres
   register: immich_claim_container
+  changed_when: false
   check_mode: false
+  ignore_errors: true
 
 - name: Count Immich users ({{ immich_claim_phase }})
   ansible.builtin.command:
@@ -34,8 +46,8 @@
   # ignore_errors (not failed_when: false) so `failed` stays readable (CLAUDE.md).
   ignore_errors: true
   when:
-    - immich_claim_container.exists
-    - immich_claim_container.container.State.Running
+    - immich_claim_container is succeeded
+    - immich_claim_container.stdout | default('') | trim == 'true'
 
 # Affirmative-allow: claimed ONLY on a successful probe returning an integer >= 1.
 # Skipped, failed, empty or non-numeric output all mean "not claimed".

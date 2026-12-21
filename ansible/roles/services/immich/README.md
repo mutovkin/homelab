@@ -54,16 +54,21 @@ The archive is protected by three independent locks. Any one is sufficient.
 2. **The docker NFS volume is mounted `ro`.**
 3. **The volume is bound `:ro`** into `immich-server`, the only container that sees it.
 
-Every deploy proves locks 2 and 3 (`tasks/archive_lock.yml`): it reads the container's
-mount table, then attempts one write under the archive mount and fails the deploy unless
-the write is refused. Lock 1 is proven on request:
+Every deploy asserts locks 2 and 3 separately (`tasks/archive_lock.yml`), because each
+alone would satisfy a refused write: lock 2 from the NFS superblock options in the
+container's mount table, lock 3 from docker's record of the bind (`RW: false`). It then
+attempts one write under the archive mount and fails the deploy unless it is refused.
+Lock 1 is proven on request:
 
 ```bash
 task deploy:service -- --tags immich -e immich_prove_server_lock=true
 ```
 
 which mounts the same export read-**write** on the CT, attempts one write, and requires
-TrueNAS itself to refuse it. Run it after creating or editing the share.
+TrueNAS itself to refuse it: the probe's own mount must show `rw`, and the refusal must
+be "Read-only file system". A permission error (Maproot not root/root) fails the probe
+rather than passing as a lock. Run it after creating or editing the share; nothing
+re-proves lock 1 between runs.
 
 Consequences of a read-only library, by design:
 
@@ -151,6 +156,18 @@ All four containers carry `enable` + `monitor-only`: the server and ML run one-w
 database migrations and must stay in release lockstep, and the database and valkey are
 digest-pinned to upstream's references. Nothing here is auto-updated.
 
+`immich_version` is an EXACT release (`v4.0.0`), not the floating `v4` family: the shared
+pipeline deploys with `pull: always`, so a floating tag would let any routine services
+deploy land a new release and run its one-way migrations with no dump first (#368
+review). The cost is the one CLAUDE.md names: an immutable tag reports nothing to
+Watchtower. New releases are announced in Immich's own web UI (the admin sees a banner)
+and at <https://github.com/immich-app/immich/releases>.
+
+**After wiping the database, redeploy before anything else.** The reverse proxy's grant
+is a file that only a deploy re-derives. Bringing a wiped stack back with a reboot or a
+hand-run `compose up` leaves the proxy admitted to an instance whose first visitor
+becomes admin.
+
 ## Bumping
 
 1. Read the release notes for breaking changes. A **major** bump changes
@@ -167,7 +184,7 @@ digest-pinned to upstream's references. Nothing here is auto-updated.
 
 | Date | Landed | Notes |
 | ---- | ------ | ----- |
-| 2026-12-20 | **v4.0.0** (server index `88829492f94a`, ML `-rocm` index `ac1d45101d1d`) on PostgreSQL **19.0**, VectorChord 1.5.0, pgvector 0.8.7 | First deploy (#368), a FRESH v4 database: `version_history` holds only `4.0.0`. Read from `/api/server/version`, `select version()` and `pg_extension` in the running containers. The stack was first brought up on v3.4.3 the same day, then wiped (stack down, `pgdata` deleted, data share emptied; zero assets existed) rather than migrated: an in-place v3 → v4 start logged a `plugin_name_uq` duplicate-key error. All four containers healthy with `no-new-privileges`. Both NFS mounts verified from inside `immich-server` (archive `ro`, data `rw`); the in-container write and the opt-in server-side write (`-e immich_prove_server_lock=true`, run on v3.4.3) were both refused. Staged proxy grant seen in both states: withheld with zero users (reverse-proxy host timed out), admitted once an admin existed (HTTP 200), withheld again after the wipe. Converged run `changed=0`; one earlier repeat failed on a transient ghcr rate-limit during `pull: always` and left the containers untouched. GPU inference exercised by a one-album scan (730 files): CLIP, face and OCR models compiled for `MIGraphXExecutionProvider` with no CPU fallback, `gpu_busy_percent` 0 → 19–31, VRAM 0.2 → 0.9 GiB; 729/730 indexed, 281 faces. Previews 730/730 (RW2, DxO DNG, JPEG XL), 440 MB of `thumbs/` (~0.6 MB/file), about 40 RW2/min at the default concurrency. OCR recompiles its models repeatedly and timed out 4 ML jobs (#371). Claim probe falsified with an admin present: `-e '{"immich_claim_probe_sql":"select count(*) from no_such_table"}'` → probe failed (ignored=2), proxy withheld with the "probe FAILED" message and timed out from the proxy host; the next plain run re-admitted it, no container recreated. |
+| 2026-12-20 | **v4.0.0** (server index `88829492f94a`, ML `-rocm` index `ac1d45101d1d`) on PostgreSQL **19.0**, VectorChord 1.5.0, pgvector 0.8.7 | First deploy (#368), a FRESH v4 database: `version_history` holds only `4.0.0`. Read from `/api/server/version`, `select version()` and `pg_extension` in the running containers. The stack was first brought up on v3.4.3 the same day, then wiped (stack down, `pgdata` deleted, data share emptied; zero assets existed) rather than migrated: an in-place v3 → v4 start logged a `plugin_name_uq` duplicate-key error. All four containers healthy with `no-new-privileges`. Both NFS mounts verified from inside `immich-server` (archive `ro`, data `rw`); the in-container write and the opt-in server-side write (`-e immich_prove_server_lock=true`, run on v3.4.3) were both refused. Staged proxy grant seen in both states: withheld with zero users (reverse-proxy host timed out), admitted once an admin existed (HTTP 200), withheld again after the wipe. Converged run `changed=0`; one earlier repeat failed on a transient ghcr rate-limit during `pull: always` and left the containers untouched. GPU inference exercised by a one-album scan (730 files): CLIP, face and OCR models compiled for `MIGraphXExecutionProvider` with no CPU fallback, `gpu_busy_percent` 0 → 19–31, VRAM 0.2 → 0.9 GiB; 729/730 indexed, 281 faces. Previews 730/730 (RW2, DxO DNG, JPEG XL), 440 MB of `thumbs/` (~0.6 MB/file), about 40 RW2/min at the default concurrency. OCR recompiles its models repeatedly and timed out 4 ML jobs (#371). Claim probe falsified with an admin present: `-e '{"immich_claim_probe_sql":"select count(*) from no_such_table"}'` → probe failed (ignored=2), proxy withheld with the "probe FAILED" message and timed out from the proxy host; the next plain run re-admitted it, no container recreated. After review: tag pinned `v4` → `v4.0.0` (server and ML recreated on the same images); the server-lock probe now requires its own mount to read `rw` and the refusal to be EROFS — seen RED aimed at the read-write data export (`-e immich_lock_probe_export=<data export>` → `WRITABLE`, its own fail_msg, `changed=0`) and GREEN on the archive (`mount-opts: rw,… rw,…` / `refused-erofs`); a `-v` run of the whole role prints no `POSTGRES_PASSWORD`. The separate lock-2 (superblock `ro`) and lock-3 (`RW=false`) asserts are live-green only: neither has been seen to fail. |
 
 ## GPU acceleration (AMD Radeon 890M)
 

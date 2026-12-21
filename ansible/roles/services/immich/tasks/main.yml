@@ -11,8 +11,8 @@
 - name: Assert Immich configuration
   ansible.builtin.assert:
     that:
-      - immich_nfs_exports.data | default('') | string is match('^/[^ ]+$')
-      - immich_nfs_exports.photos | default('') | string is match('^/[^ ]+$')
+      - immich_nfs_exports.data | default('') | string is match('^/[A-Za-z0-9_./-]+$')
+      - immich_nfs_exports.photos | default('') | string is match('^/[A-Za-z0-9_./-]+$')
       - immich_nfs_exports.data != immich_nfs_exports.photos
       # Neither share may contain the other: a writable parent would undo the lock.
       - not (immich_nfs_exports.photos ~ '/').startswith(immich_nfs_exports.data ~ '/')
@@ -71,7 +71,7 @@
       {{ dict(immich_export_lines | map('first') | zip(immich_export_lines | map('last'))) }}
 
 # --- CT-local state: database and model cache, never NFS ---
-# Only the parent is created here. Docker creates the two bind sources beneath it on
+# Only the parent is created here. Docker creates the three bind sources beneath it on
 # first start, and the postgres entrypoint then takes ownership of its data directory;
 # managing either from Ansible would fight that on every run.
 - name: Create the Immich local state directory
