@@ -156,8 +156,14 @@ Immich does not stack automatically. `scripts/immich-stack.py` groups the files 
 shot (camera RAW, DxO DNG, exports) and the frames of a bracket or burst into one stack
 through the API, and picks the cover: a final export first, then other exports, merged
 DNGs, DxO DNGs, RAW; within a bracket, the frame nearest the middle exposure. It only
-creates, re-covers and regroups stacks. It never touches a photo, and it leaves alone any
-stack that mixes in files it would not have grouped.
+creates and regroups stacks. It never touches a photo, it leaves alone any stack that
+mixes in files it would not have grouped, and it changes an existing cover only with
+`--fix-covers`. Every `--apply` writes a journal under `~/.local/state/immich-stack/`,
+and `--undo <journal>` reverses that run.
+
+**Run a new scope as a dry run first and read the largest stacks it prints.** A stack
+that came out too small heals on the next run; one that came out too LARGE is treated as
+foreign from then on, so the journal is the way back.
 
 ```bash
 # dry run (the default): prints the plan, changes nothing
@@ -173,8 +179,9 @@ run by hand from an operator machine for now; scheduling it after the nightly li
 scan is an open decision in #370.
 
 Applied so far (2026-12-20, v4.0.0): one album, 730 files → 141 stacks, 39 covered by a
-final export and 102 by a DxO DNG; a second `--apply` reported all 141 unchanged. The
-re-cover and regroup paths are covered by the offline tests only.
+final export and 102 by a DxO DNG; a second `--apply` reported all 141 unchanged.
+Create, journal and `--undo` were exercised against the live instance on one stack. The
+re-cover and regroup paths are covered by the offline tests only (24 tests).
 
 ## Watchtower posture (#83)
 

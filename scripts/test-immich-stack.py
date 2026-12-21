@@ -2,6 +2,8 @@
 """Offline tests for immich-stack.py's grouping and cover choice (#370). No network."""
 
 import importlib.util
+import io
+import json
 import pathlib
 import unittest
 
@@ -12,16 +14,25 @@ spec.loader.exec_module(ims)
 ROOT = "/mnt/photos"
 
 
-def asset(name, sub="", sec=0.0, t="1/60", n=5.6, iso=200, modified="2025-09-01T00:00:00Z",
-          album="2021/Album", stack=None):
+def raw_asset(name, sub="", sec=0.0, t="1/60", n=5.6, iso=200, modified="2025-09-01T00:00:00Z",
+              album="2021/Album", stack=None, model="DC-G9", capture=True, file_sec=None):
     path = f"{ROOT}/{album}/{sub + '/' if sub else ''}{name}"
-    return ims.Asset({
+    stamp = f"2021-09-06T12:00:{sec:06.3f}+00:00"
+    exif = {"exposureTime": t, "fNumber": n, "iso": iso, "make": "Panasonic", "model": model}
+    if capture:
+        exif["dateTimeOriginal"] = stamp
+    else:
+        exif = {}
+    return {
         "id": name + "@" + album, "originalFileName": name, "originalPath": path,
         "fileModifiedAt": modified,
-        "stack": {"id": stack} if stack else None,
-        "exifInfo": {"dateTimeOriginal": f"2021-09-06T12:00:{sec:06.3f}+00:00",
-                     "exposureTime": t, "fNumber": n, "iso": iso, "make": "Panasonic", "model": "DC-G9"},
-    }, ROOT)
+        "localDateTime": f"2026-01-01T00:00:{(file_sec if file_sec is not None else sec):06.3f}Z",
+        "stack": {"id": stack} if stack else None, "exifInfo": exif,
+    }
+
+
+def asset(*args, **kwargs):
+    return ims.Asset(raw_asset(*args, **kwargs), ROOT)
 
 
 def names(group):
@@ -133,7 +144,12 @@ class Planning(unittest.TestCase):
         raw, jxl = (a.id for a in self.files)
         self.assertEqual(self.plan({}), "create")
         self.assertEqual(self.plan({"s": (jxl, frozenset([raw, jxl]))}, ("s", "s")), "ok")
-        self.assertEqual(self.plan({"s": (raw, frozenset([raw, jxl]))}, ("s", "s")), "recover")
+        # Same files, another cover: possibly the owner's choice, so report-only by default.
+        self.assertEqual(self.plan({"s": (raw, frozenset([raw, jxl]))}, ("s", "s")), "cover-differs")
+        for a in self.files:
+            a.stack_id = "s"
+        g, _, _ = ims.build_groups(self.files, 2.0)
+        self.assertEqual(ims.plan(g, {"s": (raw, frozenset([raw, jxl]))}, fix_covers=True)[0][0], "recover")
         # A manual stack that also holds a file this script would not group: hands off.
         self.assertEqual(self.plan({"s": (raw, frozenset([raw, "foreign"]))}, ("s", None)), "conflict")
         # A stack the API did not list (not ours to see): hands off.
@@ -144,6 +160,125 @@ class Planning(unittest.TestCase):
         self.files.append(extra)
         raw, jxl = self.files[0].id, self.files[1].id
         self.assertEqual(self.plan({"s": (jxl, frozenset([raw, jxl]))}, ("s", "s", None)), "regroup")
+
+
+class ReviewFindings(unittest.TestCase):
+    """One test per defect the #370 review found; each failed before its fix."""
+
+    def test_files_without_a_capture_date_are_never_chained(self):
+        # Scans from five different days, written to disk one second apart.
+        files = [asset(f"2005010{d}-1{d}0000-IMG_100{d}.jpg", capture=False, file_sec=d) for d in range(1, 6)]
+        g, _, _ = ims.build_groups(files, 2.0)
+        self.assertEqual(g, [])
+
+    def test_file_name_times_must_agree_with_exif_times(self):
+        # EXIF says 0.2 s apart, the file names say an hour apart: not a sequence.
+        files = [asset("20210906-120000-P1000001.rw2", sec=0.0), asset("20210906-130000-P1000002.rw2", sec=0.2)]
+        g, _, _ = ims.build_groups(files, 2.0)
+        self.assertEqual(g, [])
+
+    def test_duplicate_ids_from_paging_are_dropped_and_scope_is_applied_while_loading(self):
+        one = raw_asset("20210906-120000-P1000001.rw2")
+        other = raw_asset("20210906-120000-P1000001.jxl", album="2022/Other")
+        trashed = dict(raw_asset("20210906-120000-P1000009.rw2"), isTrashed=True)
+        loaded = ims.load_assets([one, dict(one), other, trashed], ROOT, f"{ROOT}/2021/")
+        self.assertEqual([a.name for a in loaded], ["20210906-120000-P1000001.rw2"])
+
+    def test_raw_plus_jpeg_bracket_cover_is_the_middle_frame_not_the_newest_file(self):
+        speeds = ["1/100", "1/50", "1/200"]                               # 0 +1 -1
+        files = []
+        for i, s in enumerate(speeds):
+            files.append(asset(f"20210906-120000-P10000{80 + i}.rw2", sec=i * 0.2, t=s))
+            files.append(asset(f"20210906-120000-P10000{80 + i}.jpg", sec=i * 0.2, t=s,
+                               modified=f"2025-09-0{i + 1}T00:00:00Z"))   # the -1 frame is newest
+        g, _, _ = ims.build_groups(files, 2.0)
+        self.assertEqual(len(g), 1)
+        self.assertEqual(ims.pick_cover(g[0]).name, "20210906-120000-P1000080.jpg")
+
+    def test_in_camera_jpeg_does_not_outrank_the_dxo_dng(self):
+        g, _, _ = ims.build_groups([
+            asset("20210906-120000-P1000001.rw2"),
+            asset("20210906-120000-P1000001.jpg"),
+            asset("20210906-120000-P1000001-DxO_DeepPRIME.dng", "DxO"),
+        ], 2.0)
+        self.assertEqual(ims.pick_cover(g[0]).name, "20210906-120000-P1000001-DxO_DeepPRIME.dng")
+
+    def test_other_file_types_do_not_become_the_shot_representative(self):
+        files = [asset("20210906-120000-P1000010.rw2", sec=0.0),
+                 asset("20210906-120000-P1000011.rw2", sec=0.2),
+                 asset("20210906-120000-P1000011.webp", sec=0.2, model="")]
+        g, _, _ = ims.build_groups(files, 2.0)
+        self.assertEqual([len(x) for x in g], [3])
+
+    def test_two_cameras_and_two_prefixes_are_separate_streams(self):
+        g, _, _ = ims.build_groups([
+            asset("20210906-120000-IMG_1234.cr2", sec=0.0, model="EOS A"),
+            asset("20210906-120000-IMG_1235.cr2", sec=0.5, model="EOS B"),
+            asset("20210906-120000-P1001236.rw2", sec=0.6),
+            asset("20210906-120000-DSC1237.arw", sec=0.7),
+        ], 2.0)
+        self.assertEqual(g, [])
+
+    def test_long_exposures_extend_the_allowed_gap(self):
+        files = [asset("20210906-120000-P1000001.rw2", sec=0.0, t="8"),
+                 asset("20210906-120009-P1000002.rw2", sec=9.0, t="8")]
+        g, _, _ = ims.build_groups(files, 2.0)
+        self.assertEqual([len(x) for x in g], [2])
+
+    def test_root_is_matched_as_a_directory_not_a_string_prefix(self):
+        self.assertEqual(ims.album_of("/mnt/photos2/2021/X/f.jpg", "/mnt/photos"), "mnt/photos2")
+        self.assertEqual(ims.album_of("/mnt/photos/2021/X/DxO/f.jpg", "/mnt/photos"), "2021/X")
+
+
+class FakeApi:
+    def __init__(self, fail_on=()):
+        self.calls, self.fail_on, self.n = [], set(fail_on), 0
+
+    def call(self, method, path, body=None):
+        self.n += 1
+        if self.n in self.fail_on:
+            raise ims.ApiError(f"{method} {path}: boom")
+        self.calls.append((method, path, body))
+        return {"id": f"new{self.n}"} if method == "POST" else None
+
+    def stacks(self):
+        return {"new1": ("x", frozenset())}
+
+
+class Applying(unittest.TestCase):
+    def actions(self):
+        a = [asset("20210906-120000-P1000001.rw2"), asset("20210906-120000-P1000001.jxl")]
+        b = [asset("20210906-120500-P1000050.rw2"), asset("20210906-120500-P1000050.jxl")]
+        return [("create", a, a[1], []), ("regroup", b, b[1], ["old"])], b
+
+    def test_a_failure_does_not_stop_the_run_and_the_journal_can_restore(self):
+        actions, b = self.actions()
+        existing = {"old": (b[0].id, frozenset([b[0].id, b[1].id]))}
+        api, journal = FakeApi(fail_on={3}), io.StringIO()       # 1 create, 2 delete old, 3 create FAILS
+        done, failed = ims.apply_actions(api, actions, existing, journal)
+        self.assertEqual((dict(done), failed), ({"create": 1}, 1))
+        entries = [json.loads(line) for line in journal.getvalue().splitlines()]
+        self.assertEqual(entries[0]["created"], "new1")
+        self.assertEqual(entries[0]["action"], "create")
+        # The half-done regroup recorded what it removed, cover first on the wire.
+        self.assertEqual(entries[1]["removed"][0]["primary"], b[0].id)
+        self.assertIn("error", entries[1])
+        self.assertEqual(api.calls[0][2]["assetIds"][0], actions[0][2].id)
+
+    def test_undo_removes_created_stacks_and_restores_removed_ones(self):
+        actions, b = self.actions()
+        existing = {"old": (b[0].id, frozenset([b[0].id, b[1].id]))}
+        journal = io.StringIO()
+        ims.apply_actions(FakeApi(fail_on={3}), actions, existing, journal)
+        path = pathlib.Path(self.id().replace(".", "_") + ".jsonl")
+        path = pathlib.Path(__import__("tempfile").gettempdir()) / path
+        path.write_text(journal.getvalue())
+        api = FakeApi()
+        self.addCleanup(path.unlink)
+        self.assertEqual(ims.undo(api, str(path)), 0)
+        self.assertIn(("DELETE", "/stacks/new1", None), api.calls)
+        restored = [c for c in api.calls if c[0] == "POST"]
+        self.assertEqual(restored[0][2]["assetIds"], [b[0].id, b[1].id])
 
 
 if __name__ == "__main__":
