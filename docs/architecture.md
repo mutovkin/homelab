@@ -95,7 +95,8 @@ All Docker networks use 172.x.x.x subnets to avoid conflicts with the LAN (192.1
 
 Immich deliberately does **not** attach to `postgres_network`: it runs its own
 VectorChord-enabled `immich-postgres` sidecar on `immich_network` (#91), because the
-shared server is vanilla `postgres:18` and Immich needs PG 14-17 with VectorChord.
+shared server is vanilla `postgres:18` and Immich needs VectorChord loaded at server start, plus
+superuser rights for its built-in dumps (its own instance runs PostgreSQL 19).
 
 Only Portainer, Watchtower, LMS and Navidrome (#342) are deployed today (#91 tracks the rest).
 LMS has no docker network (`network_mode: host`). `postgres_network`'s subnet is
