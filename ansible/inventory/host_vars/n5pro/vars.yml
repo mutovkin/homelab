@@ -200,7 +200,10 @@ proxmox_lxcs:
     os: ubuntu-24.04
     cores: 8
     memory: 24576 # 24GB — Immich + Frigate + NextCloud + overhead
-    root_disk_size: 64 # was 24; bumped after rootfs hit 80% (logs/images). See #48
+    # 24 -> 64 (#48, rootfs at 80%) -> 128 (#368): Immich's ROCm ML image is ~35 GiB
+    # unpacked and an update holds old + new side by side until the prune, which 64G
+    # (51G free, measured 2026-12-17) cannot fit. Grow-only, reconciled live by pct resize.
+    root_disk_size: 128
     storage: local-zfs
     unprivileged: false # required: host GID 993 (render) must pass through for /dev/kfd ROCm access
     mounts:
@@ -301,7 +304,10 @@ proxmox_lxcs:
     os: ubuntu-26.04
     cores: 4
     memory: 4096
-    root_disk_size: 16
+    # Declared to match the LIVE disk (#305): pct config 202 has read size=32G since
+    # 2026-09-13, and declaring less makes `pct resize` fail (it cannot shrink), which
+    # stopped every proxmox_guests run on this host at that task.
+    root_disk_size: 32
     storage: local-zfs
     unprivileged: true
     # REQUIRED for this template, not a nicety: Ubuntu 26.04 ships systemd 259,

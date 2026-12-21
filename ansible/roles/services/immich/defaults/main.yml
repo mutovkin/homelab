@@ -1,0 +1,61 @@
+---
+# Immich (#91, #244, #368). See README.md.
+
+# Published host port (the container listens on 2283 too).
+immich_port: 2283
+
+# Image tag for immich-server and immich-machine-learning (`<tag>` and `<tag>-rocm`).
+# An EXACT release. Upstream's example.env pins only the major (`IMMICH_VERSION=v4`),
+# but `_deploy` pulls on every run, so a floating tag would let any services deploy land
+# a new release and run its one-way database migrations unannounced. Bump it together
+# with the two digest pins in files/compose.yaml (README "Bumping").
+immich_version: v4.0.0
+
+# TrueNAS exports (README "TrueNAS shares"). EMPTY on purpose: the paths are per-host in
+# inventory, and the role asserts both are set. Each value is the volume's device path
+# AND the exact first field of its `showmount -e` line, which the preflight and the boot
+# heal match.
+#   data   — Immich's media location (/data): uploads, previews, transcodes, profile
+#            pictures, database dumps. Read-write.
+#   photos — the existing photo archive, mounted at immich_photos_mount. READ-ONLY at
+#            the export and again at the mount.
+immich_nfs_exports:
+  data: ""
+  photos: ""
+
+# Where the archive appears inside immich-server. External-library import paths are
+# given relative to this (Administration > External Libraries).
+immich_photos_mount: /mnt/photos
+
+# CT-local state that must never sit on a network share (upstream: "Network shares are
+# not supported for the database"). Binds under data_mount rather than named volumes, so
+# database growth lands on the data volume and not on the CT rootfs, which the ~35 GiB
+# ROCm image already fills.
+immich_root_dir: "{{ data_mount }}/immich"
+immich_pgdata_dir: "{{ immich_root_dir }}/pgdata"
+immich_model_cache_dir: "{{ immich_root_dir }}/model-cache"
+immich_server_cache_dir: "{{ immich_root_dir }}/server-cache"
+
+# Seconds the boot heal waits for both exports before giving up (lms/navidrome use the same).
+immich_nfs_heal_max_wait: 600
+
+# Firewall for the published port (shared role nft_scoped_fw). DELIBERATELY EMPTY: the
+# allowlist is per-host in inventory/host_vars/<host>/vars.yml (the #140 rationale).
+#   always: sources admitted in every state (the operator subnet — how the first admin
+#           is created over the LAN)
+#   staged: sources admitted ONLY once the user table has at least one row (the reverse
+#           proxy's address). Immich makes the first registrant the admin, so an empty
+#           instance must fail closed at the proxy.
+immich_firewall:
+  always: []
+  staged: []
+
+# Falsification hooks ONLY — never set in inventory.
+# SQL the claim probe runs; point it at a nonexistent table to prove the grant is withheld.
+immich_claim_probe_sql: 'select count(*) from "user" where "isAdmin" and "deletedAt" is null'
+# Export the server-lock probe aims at. Aim it at the read-write DATA export (-e) to see
+# the probe report WRITABLE and the assert fail.
+immich_lock_probe_export: "{{ immich_nfs_exports.photos }}"
+# Set true (-e) to ALSO prove the server-side lock: the role mounts the photos export
+# read-WRITE on the CT, attempts one write, and requires TrueNAS itself to refuse it.
+immich_prove_server_lock: false

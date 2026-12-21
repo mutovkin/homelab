@@ -1,0 +1,67 @@
+---
+# Claim probe: the ONE definition of "does this instance have an admin yet", included
+# before and after the deploy (the navidrome pattern, #342). Sets:
+#   immich_claim_container  whether the database container is running
+#   immich_claim_probe      the raw probe result
+#   immich_claimed          the affirmative-allow verdict
+# Read through the database container's own environment, so no credential is ever a
+# task argument. A stopped or absent container reads as not claimed.
+#
+# `docker inspect -f`, NOT docker_container_info: that module registers the whole
+# inspect, and Config.Env carries POSTGRES_PASSWORD, which a `-v` run then prints in
+# the ok result, twice per deploy (#368 review; same class as #260). This returns one
+# word. rc != 0 means the container does not exist.
+- name: Check whether the Immich database container is running ({{ immich_claim_phase }})
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - "{{ '{{.State.Running}}' }}"
+      - immich-postgres
+  register: immich_claim_container
+  changed_when: false
+  check_mode: false
+  # Same reasoning as the probe below: one transient docker error must not withdraw a
+  # claimed instance's grant. "no such object" is a real answer, not worth retrying.
+  until: >-
+    immich_claim_container is succeeded
+    or 'no such object' in (immich_claim_container.stderr | default('') | lower)
+  retries: 3
+  delay: 2
+  ignore_errors: true
+
+- name: Count Immich users ({{ immich_claim_phase }})
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - --env
+      - IMMICH_PROBE_SQL={{ immich_claim_probe_sql }}
+      - immich-postgres
+      - sh
+      - -c
+      - psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -tAc "$IMMICH_PROBE_SQL"
+  register: immich_claim_probe
+  changed_when: false
+  check_mode: false
+  # A transient docker exec failure must not revoke a claimed instance's grant: retry
+  # briefly, then fail closed.
+  until: immich_claim_probe is succeeded
+  retries: 3
+  delay: 2
+  # ignore_errors (not failed_when: false) so `failed` stays readable (CLAUDE.md).
+  ignore_errors: true
+  when:
+    - immich_claim_container is succeeded
+    - immich_claim_container.stdout | default('') | trim == 'true'
+
+# Affirmative-allow: claimed ONLY on a successful probe returning an integer >= 1.
+# Skipped, failed, empty or non-numeric output all mean "not claimed".
+- name: Derive the claim state ({{ immich_claim_phase }})
+  ansible.builtin.set_fact:
+    immich_claimed: >-
+      {{ (immich_claim_probe is not skipped)
+         and (immich_claim_probe is succeeded)
+         and (immich_claim_probe.stdout | default('') | trim is match('^[0-9]+$'))
+         and ((immich_claim_probe.stdout | default('0') | trim | int) >= 1) }}

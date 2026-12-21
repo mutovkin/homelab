@@ -50,9 +50,11 @@ services:
   # TrueNAS share; proxied by NPM as music.<domain>. Auto-updated by watchtower by
   # operator choice — the exception is written up in roles/services/watchtower/README.md.
   - navidrome
+  # Photo and video library (#368): media location on its own TrueNAS share, the existing
+  # photo archive mounted read-only as an external library. Never auto-updated.
+  - immich
 # services:
 #   - postgresql
-#   - immich
 #   - frigate
 #   - nextcloud
 
@@ -83,7 +85,7 @@ docker_networks:
   watchtower: "172.27.0.0/24" # renumbered from 172.35.0.0/24 (public address space)
   frigate: "172.28.0.0/24" # latent (#91) — was 172.32.0.0/24 (public address space)
   nextcloud: "172.29.0.0/24" # latent (#91) — was 172.33.0.0/24 (public address space)
-  immich: "172.31.0.0/24" # latent (#91) — unchanged, already valid RFC1918
+  immich: "172.31.0.0/24" # live since #368 — unchanged from the latent pin (#91)
   navidrome: "172.30.0.0/24" # #342 — the last free n5pro pin
 
 # No docker_default_address_pools override here any more: #126 moved 172.18.0.0/15
@@ -93,6 +95,13 @@ docker_networks:
 # Host-only NFS (vmbr2) — dedicated path for container NFS volumes
 truenas_hostonly_ip: "10.99.99.2"  # TrueNAS IP on vmbr2 (manual config in TrueNAS)
 truenas_music_share: "/mnt/vault/media/music/lossless"
+
+# Immich's two TrueNAS shares (roles/services/immich, #368). `data` is read-write and
+# holds everything Immich itself creates; `photos` is the existing archive and is Read
+# Only on TrueNAS as well as in the mount. Field-by-field share settings: the role README.
+immich_nfs_exports:
+  data: /mnt/vault/immich
+  photos: /mnt/vault/family_media/photos
 
 # Lyrion Music Server
 lms_web_port: "9001"
@@ -128,6 +137,18 @@ navidrome_firewall:
     - 192.168.48.0/24 # operator workstation subnet
   staged:
     - 192.168.25.15/32 # eq12_docker (CT 101): NPM proxies music.<domain> here; telegraf probe
+
+# Immich's published port (roles/services/immich, #368). Same two-list shape as
+# navidrome_firewall above:
+#   always — the operator subnet, in every state: how the first admin is registered.
+#   staged — admitted ONLY once Immich's user table has at least one row. Immich makes
+#            the first registrant the admin, so an empty instance fails closed at the
+#            reverse proxy. Phones and family reach Immich through the proxy.
+immich_firewall:
+  always:
+    - 192.168.48.0/24 # operator workstation subnet
+  staged:
+    - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
 
 # --- mcl_lms_hook (#262) ------------------------------------------------------
 # Workbench CTs allowed to stop/start/status the `lms` container through the

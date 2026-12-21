@@ -1,32 +1,61 @@
+# Immich — self-hosted photo and video management (#91, #244, #368)
+#
+# Storage, all decided in #368:
+#   /data               -> docker `local` NFS volume of the TrueNAS media share, read-write:
+#                          uploads, previews, transcodes, profile pictures, database dumps
+#   ${IMMICH_PHOTOS_MOUNT} -> docker `local` NFS volume of the existing photo archive,
+#                          READ-ONLY twice over (volume mounted `ro`, bound `:ro`), on top
+#                          of the share itself being Read Only on TrueNAS. Immich can
+#                          index the archive as an external library and can never change it.
+#   database, ML models -> CT-local binds. Upstream: "Network shares are not supported for
+#                          the database."
+# Both NFS paths ride the host-only vmbr2 bridge (TrueNAS 10.99.99.2, this CT 10.99.99.3).
+#
+# Image references mirror upstream's docker/docker-compose.yml AT THE RELEASE TAG (never
+# `main`, which can already carry the next major's database image). Verified 2026-12-20
+# against v4.0.0. Bump all of them together (README "Bumping").
+#
+# Ports (published on the host, allowlisted by the role's nftables table inet immich_fw):
+#   2283/TCP — web UI + API (the reverse proxy fronts it)
+
 services:
   immich-server:
     container_name: immich-server
-    image: ghcr.io/immich-app/immich-server:release
+    # An exact release (README "Watchtower posture"): neither `release`, which floats
+    # across majors, nor the `v4` family, which `pull: always` would move on any deploy.
+    image: "ghcr.io/immich-app/immich-server:${IMMICH_VERSION:?required}"
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"
       - "no-new-privileges:true"
     labels:
       # Stateful and schema-migrating: every release runs one-way postgres migrations
-      # against the photo library. "enable" keeps it in scan scope so new versions are
-      # reported; "monitor-only" stops Watchtower applying them. Update deliberately
-      # via `task deploy:service -- --tags immich`, after a DB dump (#83).
+      # against the photo library. "enable" keeps it counted in scanned=N and
+      # "monitor-only" stops Watchtower touching it; the exact tag means it reports
+      # nothing. Update deliberately: bump immich_version after a DB dump (#83).
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.monitor-only=true"
     ports:
-      - "2283:2283"
+      - "${IMMICH_PORT:?required}:2283"
     environment:
-      # Its OWN postgres, not the shared server (#91). Immich requires VectorChord
-      # (PG 14-17); the shared cluster is vanilla postgres:18 with no vector
-      # extension and no immich database in its init script — pointing here would
-      # have produced a server that cannot finish startup the day immich is enabled.
+      TZ: "${TIMEZONE:?required}"
+      # Its OWN postgres, not the shared server (#91). Immich requires VectorChord;
+      # the shared cluster is vanilla postgres:18 with no vector extension.
       DB_HOSTNAME: immich-postgres
-      DB_USERNAME: ${IMMICH_DB_USERNAME}
-      DB_PASSWORD: ${IMMICH_DB_PASSWORD}
-      DB_DATABASE_NAME: ${IMMICH_DB_DATABASE}
+      DB_USERNAME: "${IMMICH_DB_USERNAME:?required}"
+      DB_PASSWORD: "${IMMICH_DB_PASSWORD:?required}"
+      DB_DATABASE_NAME: "${IMMICH_DB_DATABASE:?required}"
       REDIS_HOSTNAME: immich-redis
     volumes:
-      - ${UPLOAD_LOCATION}:/usr/src/app/upload
+      # Upstream's container path since v2 is /data (IMMICH_MEDIA_LOCATION's default).
+      # The role's pre-#368 mount at /usr/src/app/upload would have left every upload
+      # inside the container's writable layer.
+      - immich_data:/data
+      - "immich_photos:${IMMICH_PHOTOS_MOUNT:?required}:ro"
+      # New in v4 (migration guide): re-downloadable data such as the reverse-geocoding
+      # set, which upstream wants on "fast storage, ideally a local SSD". CT-local like
+      # the model cache; losing it costs a download, nothing else.
+      - "${IMMICH_SERVER_CACHE_DIR:?required}:/cache"
       - /etc/localtime:/etc/localtime:ro
     devices:
       - /dev/dri:/dev/dri  # VAAPI hardware transcoding (AMD 890M)
@@ -37,37 +66,32 @@ services:
         condition: service_healthy
     networks:
       - immich_network
+    # The image ships its own HEALTHCHECK; this matches upstream's `disable: false`.
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:2283/api/server/ping || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      disable: false
 
   immich-machine-learning:
     container_name: immich-machine-learning
-    # ROCm ML flavour (#244): same release-family lockstep as immich-server's
-    # `:release` (this role pins by tag family — no version var). The -rocm
-    # image bundles ROCm 7.2 + MIGraphX and is Immich's ONLY ROCm flavour;
-    # kernel-side /dev/kfd is userspace-version-independent of the CT's ROCm 10
-    # (#240). Deploy-day caveats, read BEFORE enabling immich on a host:
-    #   - the image is ~35 GiB unpacked — check CT 201 rootfs (`df -h /`)
-    #     first; root_disk_size in host_vars/n5pro is grow-only live-reconciled
+    # ROCm ML flavour (#244), same tag family as immich-server: Immich requires both to
+    # run the same release. The -rocm image bundles ROCm + MIGraphX and is Immich's ONLY
+    # ROCm flavour; kernel-side /dev/kfd is userspace-version-independent of the CT's
+    # ROCm 10 (#240). Deploy-day caveats:
+    #   - the image is ~35 GiB unpacked, and an update needs old + new side by side
+    #     until the prune — hence the CT 201 rootfs size in host_vars/n5pro (#368)
     #   - first inference compiles models via MIGraphX: minutes of 100% GPU is
     #     startup, not a hang
-    image: ghcr.io/immich-app/immich-machine-learning:release-rocm
+    image: "ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:?required}-rocm"
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"
       - "no-new-privileges:true"
     labels:
       # Stateless itself, but Immich requires server and ML to run the same release —
-      # auto-updating one alone breaks lockstep. Reported, never auto-updated; it moves
-      # together with immich-server on a deliberate deploy (#83).
+      # auto-updating one alone breaks lockstep. Never auto-updated; it moves together
+      # with immich-server on a deliberate immich_version bump (#83).
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.monitor-only=true"
     environment:
-      MACHINE_LEARNING_WORKERS: 1
-      MACHINE_LEARNING_WORKER_TIMEOUT: 120
       # Immich's own default (300), made explicit — NOT a mitigation. Verified
       # 2026-08-31 against upstream `machine-learning/immich_ml/config.py`
       # (`model_ttl: int = 300`) and the env-var docs table. The -rocm quirk it
@@ -76,8 +100,13 @@ services:
       # so an upstream default change cannot silently widen that window; lower it
       # (never <= 0, which disables unloading) if idle power is measured to matter.
       MACHINE_LEARNING_MODEL_TTL: 300
+      # MACHINE_LEARNING_WORKERS and MACHINE_LEARNING_WORKER_TIMEOUT are deliberately
+      # UNSET (#368). The role used to pin the timeout to 120; upstream's default is 300,
+      # and 900 on ROCm precisely because MIGraphX compiles on first inference (ML
+      # hardware-acceleration docs, read 2026-12-17). 120 would have killed the worker
+      # mid-compile.
     volumes:
-      - immich-model-cache:/cache
+      - "${IMMICH_MODEL_CACHE_DIR:?required}:/cache"
     devices:
       # ROCm needs BOTH: /dev/kfd is the compute driver, /dev/dri carries the
       # render node it dispatches through. This container decodes no video, so
@@ -86,56 +115,47 @@ services:
       - /dev/kfd:/dev/kfd  # ROCm compute for the -rocm ML image (#244)
     networks:
       - immich_network
+    # The image ships its own HEALTHCHECK; this matches upstream's `disable: false`.
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://localhost:3003/ping\")'"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      disable: false
 
   # Dedicated, VectorChord-enabled PostgreSQL for Immich (#91). Kept separate from
-  # the shared postgres:18 server on purpose: Immich's supported matrix is PG 14-17
-  # WITH VectorChord, and adding an extension + shared_preload_libraries to the
-  # cluster that backs joplin/nextcloud would make every other service inherit
-  # Immich's upgrade constraints.
+  # the shared postgres:18 server on purpose: adding an extension +
+  # shared_preload_libraries to the cluster that backs joplin/nextcloud would make
+  # every other service inherit Immich's upgrade constraints.
   #
-  # Image reference mirrors immich's own docker-compose.yml for the release this
-  # stack tracks, digest included — upstream ships DB and server as a matched pair
-  # (tag family: <pg_major>-vectorchord<ver>-pgvectors<ver>), and a mismatched
-  # vector extension is a failed startup, not a warning. Verified 2026-08-18 against
-  # https://github.com/immich-app/immich/blob/main/docker/docker-compose.yml (v3.1.0).
-  # BUMP IT WITH IMMICH, from that file — never independently, and note the digest
-  # pin means Watchtower can report nothing about this container (it only ever
-  # checks the exact reference in use), which is why the bump rides on the server's.
+  # Upstream ships DB and server as a matched pair, and a vector extension outside the
+  # server's accepted range is a failed startup, not a warning. BUMP IT WITH IMMICH, from
+  # upstream's compose at the release tag — never independently, and never to a LOWER
+  # PostgreSQL major (a data directory cannot be downgraded). The cluster was created
+  # on PostgreSQL 19 (#368), so upstream's `-upgrade` image variant was never needed.
+  # The digest pin means Watchtower can report nothing about this container.
   immich-postgres:
     container_name: immich-postgres
-    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:863f1c5e9c787db7f8f3e3317eec2207d64d56e4798ef66b5cc7462f11e5cef4
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"
       # Safe here despite the entrypoint dropping root -> postgres: that image chain
-      # (immich -> pgvector -> official postgres) drops privileges with `gosu`, which
-      # is NOT setuid — it is already root and calls setuid(2) directly. no_new_privs
-      # only blocks privilege GAIN through execve of setuid/fcaps binaries (kernel
-      # no_new_privs.txt: "does not prevent privilege changes that do not involve
-      # execve"), which is why `su`/`sudo` break under it and gosu does not.
+      # drops privileges with `gosu`, which is NOT setuid — it is already root and
+      # calls setuid(2) directly. no_new_privs only blocks privilege GAIN through
+      # execve of setuid/fcaps binaries.
       - "no-new-privileges:true"
     labels:
-      # Stateful: it holds the photo library's entire index. Also digest-pinned to
-      # immich's own reference, so it must never be moved by anything but a
-      # deliberate immich bump. "enable" keeps it counted in scanned=N; the pin
-      # means the only thing it could ever report is a re-push of that digest,
-      # which cannot happen — and "monitor-only" makes that doubly true (#83).
+      # Stateful: it holds the photo library's entire index. "enable" keeps it counted
+      # in scanned=N; the digest pin means it can never report anything (#83).
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.monitor-only=true"
     environment:
-      POSTGRES_USER: ${IMMICH_DB_USERNAME}
-      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD}
-      POSTGRES_DB: ${IMMICH_DB_DATABASE}
+      POSTGRES_USER: "${IMMICH_DB_USERNAME:?required}"
+      POSTGRES_PASSWORD: "${IMMICH_DB_PASSWORD:?required}"
+      POSTGRES_DB: "${IMMICH_DB_DATABASE:?required}"
       POSTGRES_INITDB_ARGS: "--data-checksums"
     volumes:
-      # Named volume, not a bind mount: initdb owns this path and must create it
-      # with the right ownership on a fresh host.
-      - immich-pgdata:/var/lib/postgresql/data
+      # A CT-local bind on the data volume (#368), not a named volume: database growth
+      # must not land on the rootfs. Docker creates the directory; the entrypoint
+      # (root at that point) takes ownership of it before initdb.
+      - "${IMMICH_PGDATA_DIR:?required}:/var/lib/postgresql/data"
     shm_size: "128mb"
     networks:
       - immich_network
@@ -145,39 +165,55 @@ services:
     healthcheck:
       disable: false
 
+  # Upstream's cache/queue image at v4.0.0, digest included (it replaced redis:7 here in
+  # #368). No volume, as upstream: the state is a job queue Immich rebuilds.
   immich-redis:
     container_name: immich-redis
-    image: redis:7-alpine
+    image: docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"
       - "no-new-privileges:true"
     labels:
-      # Auto-update class: pinned to major 7, cache-only state, recreate-from-image is
-      # the recovery path anyway. The label is also what puts it in scan scope at all —
-      # without it the container is silently never scanned or reported (#83).
+      # Digest-pinned to upstream's reference, so like the database it reports nothing
+      # and moves only with a deliberate Immich bump (#83).
       - "com.centurylinklabs.watchtower.enable=true"
-    volumes:
-      - immich-redis-data:/data
+      - "com.centurylinklabs.watchtower.monitor-only=true"
     networks:
       - immich_network
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
 
+# driver_opts are fixed when a volume is CREATED: changing them later needs the volume
+# removed first (the volume is only a mount definition; removing it deletes nothing on
+# the NAS).
+#
+# `hard`, unlike the music libraries' `soft`: a soft mount turns a NAS hiccup into an I/O
+# error, which on the read-write share can truncate an upload mid-write and on the
+# archive makes a library scan mark assets offline. With `hard` the I/O waits for the
+# NAS to return.
 volumes:
-  immich-model-cache:
-  immich-redis-data:
-  immich-pgdata:
+  immich_data:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=${IMMICH_NFS_ADDR:?required},nfsvers=4,rw,hard,noatime"
+      device: ":${IMMICH_NFS_DATA_EXPORT:?required}"
+  immich_photos:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=${IMMICH_NFS_ADDR:?required},nfsvers=4,ro,hard"
+      device: ":${IMMICH_NFS_PHOTOS_EXPORT:?required}"
 
 networks:
   immich_network:
     name: immich_network
     ipam:
       config:
-        - subnet: ${IMMICH_NETWORK_SUBNET:-172.31.0.0/24}
-# The shared external postgres_network is deliberately gone (#91): with its own DB
-# sidecar, immich has no reason to reach the shared cluster, and attaching to it
-# would only widen what a compromised photo service can talk to.
+        - subnet: "${IMMICH_NETWORK_SUBNET:?required - pinned in host_vars docker_networks.immich}"
+# The shared external postgres_network is deliberately absent (#91): with its own DB
+# sidecar, immich has no reason to reach the shared cluster.

@@ -95,7 +95,8 @@ All Docker networks use 172.x.x.x subnets to avoid conflicts with the LAN (192.1
 
 Immich deliberately does **not** attach to `postgres_network`: it runs its own
 VectorChord-enabled `immich-postgres` sidecar on `immich_network` (#91), because the
-shared server is vanilla `postgres:18` and Immich needs PG 14-17 with VectorChord.
+shared server is vanilla `postgres:18` and Immich needs VectorChord loaded at server start, plus
+superuser rights for its built-in dumps (its own instance runs PostgreSQL 19).
 
 Only Portainer, Watchtower, LMS and Navidrome (#342) are deployed today (#91 tracks the rest).
 LMS has no docker network (`network_mode: host`). `postgres_network`'s subnet is
@@ -139,7 +140,7 @@ The N5 Pro Docker LXC (CT-201) has `/dev/dri` device passthrough configured via 
 both still planned (#91) — nothing currently deployed on CT-201 uses it:
 
 - **Frigate** (planned): Hardware video decoding of camera streams
-- **Immich** (planned): Video transcoding and ML inference acceleration
+- **Immich** (#368): Video transcoding (VAAPI) and ML inference (ROCm) acceleration
 
 This is device sharing (not full PCI passthrough), configured via LXC config entries:
 
@@ -156,7 +157,7 @@ for direct access to 5× 26TB HDDs.
 | Host   | Docker Host           | Services                                                                       |
 | ------ | --------------------- | ------------------------------------------------------------------------------ |
 | EQ12   | CT 101 (deb-docker)   | PostgreSQL, Observability, Vaultwarden, SearXNG, Joplin, Portainer, Watchtower |
-| N5 Pro | CT 201 (n5pro-docker) | LMS, Navidrome, Portainer, Watchtower (planned #91: PostgreSQL, Immich, Frigate, NextCloud) |
+| N5 Pro | CT 201 (n5pro-docker) | LMS, Navidrome, Immich, Portainer, Watchtower (planned #91: PostgreSQL, Frigate, NextCloud) |
 
 Service placement is configured via `ansible/inventory/host_vars/*/vars.yml` — the
 `services` list variable controls which compose stacks deploy to which Docker host.

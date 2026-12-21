@@ -298,6 +298,17 @@ Hard-won lessons — check here before debugging from scratch.
   measured four prints on a happy-path `-v` apply, with `diff: false` set). Loop over
   indices/key names and reach values via task `vars:`, which never enter the result. See
   [docs/solutions/security-issues/loop-control-label-does-not-hide-a-secret-bearing-loop-item.md](docs/solutions/security-issues/loop-control-label-does-not-hide-a-secret-bearing-loop-item.md).
+  **A registered RESULT leaks the same way:** `docker_container_info` returns the whole
+  inspect, `Config.Env` included, so registering it for a container whose env holds a
+  vault value prints that value on every `-v` run (#368, caught in review; other roles
+  tracked in #373). Ask for one field with `docker inspect --format` instead. See
+  [docs/solutions/security-issues/docker-container-info-registers-env-secrets-printed-at-verbose.md](docs/solutions/security-issues/docker-container-info-registers-env-secrets-printed-at-verbose.md).
+  And from the same review, two guard shapes that were live-green and still wrong: a
+  refused write proves only that SOMETHING refused it (a `:ro` bind hides an `rw`
+  volume, and EACCES from a root-squashed share reads as "the server is read-only"), so
+  give each lock its own evidence and require the specific errno; and a floating major
+  tag under the pipeline's `pull: always` lets any routine deploy run one-way database
+  migrations, so schema-migrating services pin the exact release.
   **Sibling trap in `compose.yaml` itself:** an unquoted YAML scalar
   ends at a ` #`, so `GF_SMTP_USER: ${VAR:?required - see #139}` reaches compose as
   `${VAR:?required - see` and fails the parse of the WHOLE file with "invalid

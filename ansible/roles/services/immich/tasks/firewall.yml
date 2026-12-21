@@ -1,0 +1,14 @@
+---
+# Render the port allowlist from immich_claimed (set by claim.yml). Included before the
+# deploy (so the port is never published unscoped) and again after it, so the final
+# table reflects the instance actually running: it grants AND revokes. A converged host
+# renders byte-identical rules and reloads nothing.
+- name: Restrict the Immich port to approved sources ({{ immich_claim_phase }})
+  ansible.builtin.include_role:
+    name: nft_scoped_fw
+  vars:
+    nft_fw_name: immich
+    nft_fw_description: Immich firewall (Ansible-managed nftables table inet immich_fw)
+    nft_fw_ports: >-
+      {{ {immich_port | int: immich_firewall.always
+          + (immich_firewall.staged if immich_claimed | bool else [])} }}

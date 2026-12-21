@@ -110,7 +110,7 @@ its README. The shared `services/_deploy` role runs the deploy pipeline for all 
 | [LMS](ansible/roles/services/lms/)               | 9001, 9090, 3483 | Music server (Lyrion/Squeezebox) — NFS from TrueNAS   |
 | [Navidrome](ansible/roles/services/navidrome/)   | 4533 (allowlisted) | Music streaming (web + Subsonic apps), lossless and compressed libraries over NFS |
 | [PostgreSQL](ansible/roles/services/postgresql/) | 5432 (planned)   | _(planned #91)_ Database for Immich + NextCloud      |
-| [Immich](ansible/roles/services/immich/)         | 2283 (planned)   | _(planned #91)_ Self-hosted photo/video management (GPU-accelerated) |
+| [Immich](ansible/roles/services/immich/)         | 2283 (allowlisted) | Photo/video library (GPU-accelerated): NAS-backed uploads, read-only external photo archive |
 | [Frigate](ansible/roles/services/frigate/)       | 5000, 8554, 8555 (planned) | _(planned #91)_ NVR with AI object detection (GPU-accelerated) |
 | [NextCloud](ansible/roles/services/nextcloud/)   | 8080 (planned)   | _(planned #91)_ File sync and collaboration          |
 | [Portainer](ansible/roles/services/portainer/)   | 9000 (allowlisted) | Container management UI                            |
