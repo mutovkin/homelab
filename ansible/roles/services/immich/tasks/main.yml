@@ -23,7 +23,7 @@
     fail_msg: >-
       Immich config invalid: immich_nfs_exports.data and .photos must be two distinct
       absolute paths, neither inside the other (host_vars; README "TrueNAS shares");
-      immich_version must be a version tag such as v3 (never `release`); and
+      immich_version must be a version tag such as v4 (never `release`); and
       immich_firewall.always must list at least one source in host_vars.
     quiet: true
 

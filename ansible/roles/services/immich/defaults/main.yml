@@ -5,11 +5,11 @@
 immich_port: 2283
 
 # Image tag family for immich-server and immich-machine-learning (`<family>` and
-# `<family>-rocm`). Upstream's example.env pins the MAJOR (`IMMICH_VERSION=v3`), and so
+# `<family>-rocm`). Upstream's example.env pins the MAJOR (`IMMICH_VERSION=v4`), and so
 # does this role: `release` floats across majors, and the next major changes the database
 # image's PostgreSQL major, which is a migration to plan rather than a tag to receive.
 # Bump it together with the two digest pins in files/compose.yaml (README "Bumping").
-immich_version: v3
+immich_version: v4
 
 # TrueNAS exports (README "TrueNAS shares"). EMPTY on purpose: the paths are per-host in
 # inventory, and the role asserts both are set. Each value is the volume's device path
@@ -34,6 +34,7 @@ immich_photos_mount: /mnt/photos
 immich_root_dir: "{{ data_mount }}/immich"
 immich_pgdata_dir: "{{ immich_root_dir }}/pgdata"
 immich_model_cache_dir: "{{ immich_root_dir }}/model-cache"
+immich_server_cache_dir: "{{ immich_root_dir }}/server-cache"
 
 # Seconds the boot heal waits for both exports before giving up (lms/navidrome use the same).
 immich_nfs_heal_max_wait: 600

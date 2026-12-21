@@ -12,8 +12,8 @@
 # Both NFS paths ride the host-only vmbr2 bridge (TrueNAS 10.99.99.2, this CT 10.99.99.3).
 #
 # Image references mirror upstream's docker/docker-compose.yml AT THE RELEASE TAG (never
-# `main`, which already carries the next major's database image). Verified 2026-12-17
-# against v3.4.3. Bump all of them together (README "Bumping").
+# `main`, which can already carry the next major's database image). Verified 2026-12-20
+# against v4.0.0. Bump all of them together (README "Bumping").
 #
 # Ports (published on the host, allowlisted by the role's nftables table inet immich_fw):
 #   2283/TCP — web UI + API (the reverse proxy fronts it)
@@ -21,7 +21,7 @@
 services:
   immich-server:
     container_name: immich-server
-    # Major-pinned tag family (upstream example.env: IMMICH_VERSION=v3), not `release`,
+    # Major-pinned tag family (upstream example.env: IMMICH_VERSION=v4), not `release`,
     # which floats across majors.
     image: "ghcr.io/immich-app/immich-server:${IMMICH_VERSION:?required}"
     restart: unless-stopped
@@ -52,6 +52,10 @@ services:
       # inside the container's writable layer.
       - immich_data:/data
       - "immich_photos:${IMMICH_PHOTOS_MOUNT:?required}:ro"
+      # New in v4 (migration guide): re-downloadable data such as the reverse-geocoding
+      # set, which upstream wants on "fast storage, ideally a local SSD". CT-local like
+      # the model cache; losing it costs a download, nothing else.
+      - "${IMMICH_SERVER_CACHE_DIR:?required}:/cache"
       - /etc/localtime:/etc/localtime:ro
     devices:
       - /dev/dri:/dev/dri  # VAAPI hardware transcoding (AMD 890M)
@@ -88,8 +92,6 @@ services:
       - "com.centurylinklabs.watchtower.enable=true"
       - "com.centurylinklabs.watchtower.monitor-only=true"
     environment:
-      # NOT a default: upstream's own compose sets this at v3.4.3 (verified 2026-12-17).
-      MACHINE_LEARNING_MODEL_REVISION: v2
       # Immich's own default (300), made explicit — NOT a mitigation. Verified
       # 2026-08-31 against upstream `machine-learning/immich_ml/config.py`
       # (`model_ttl: int = 300`) and the env-var docs table. The -rocm quirk it
@@ -122,18 +124,15 @@ services:
   # shared_preload_libraries to the cluster that backs joplin/nextcloud would make
   # every other service inherit Immich's upgrade constraints.
   #
-  # PostgreSQL 19, not the 14 that upstream's v3.4.3 compose still pins (#368). This
-  # database was created fresh, and Immich 4 moves its compose to this exact image
-  # (19-vectorchord1.5.0), so starting here skips a forced 14 -> 19 major upgrade.
-  # Checked against v3.4.3's server/src/constants.ts on 2026-12-20: PostgreSQL
-  # '>=14.0.0', VectorChord '>=0.3 <2', pgvector '>=0.5 <1' — this image carries
-  # 1.5.0 and 0.8.7. A vector extension outside the server's range is a failed
-  # startup, not a warning, so re-check those ranges at the release tag before any
-  # Immich bump, and bump this image only alongside one. The digest pin means
-  # Watchtower can report nothing about this container.
+  # Upstream ships DB and server as a matched pair, and a vector extension outside the
+  # server's accepted range is a failed startup, not a warning. BUMP IT WITH IMMICH, from
+  # upstream's compose at the release tag — never independently, and never to a LOWER
+  # PostgreSQL major (a data directory cannot be downgraded). The cluster was created
+  # on PostgreSQL 19 (#368), so upstream's `-upgrade` image variant was never needed.
+  # The digest pin means Watchtower can report nothing about this container.
   immich-postgres:
     container_name: immich-postgres
-    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0-pgvector0.8.7@sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:863f1c5e9c787db7f8f3e3317eec2207d64d56e4798ef66b5cc7462f11e5cef4
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"
@@ -166,11 +165,11 @@ services:
     healthcheck:
       disable: false
 
-  # Upstream's cache/queue image at v3.4.3, digest included (it replaced redis:7 here in
+  # Upstream's cache/queue image at v4.0.0, digest included (it replaced redis:7 here in
   # #368). No volume, as upstream: the state is a job queue Immich rebuilds.
   immich-redis:
     container_name: immich-redis
-    image: docker.io/valkey/valkey:9@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd
+    image: docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"

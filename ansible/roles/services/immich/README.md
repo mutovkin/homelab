@@ -34,6 +34,7 @@ they cannot drift apart).
 | `immich_photos_mount` (immich-server) | NFS volume `immich_photos` → `immich_nfs_exports.photos` | **ro**, `hard` | The photo archive |
 | `/var/lib/postgresql/data` | CT-local bind `immich_pgdata_dir` | rw | Database |
 | `/cache` (ML) | CT-local bind `immich_model_cache_dir` | rw | Downloaded and compiled models |
+| `/cache` (immich-server) | CT-local bind `immich_server_cache_dir` | rw | Re-downloadable data (reverse geocoding), new in v4 |
 
 - The database is never on NFS (upstream: "Network shares are not supported for the
   database"). Immich's built-in daily dump writes into `/data/backups`, which **is** on
@@ -155,20 +156,18 @@ digest-pinned to upstream's references. Nothing here is auto-updated.
 1. Read the release notes for breaking changes. A **major** bump changes
    `immich_version` and, typically, the database image's PostgreSQL major: plan that as
    a migration.
-2. Copy the `redis` image reference, digest included, from `docker/docker-compose.yml`
-   **at the release tag** (never `main`) into `files/compose.yaml`, and re-read that file
-   for new environment variables. The database image is deliberately AHEAD of upstream's
-   v3 compose (PostgreSQL 19, see the comment in `files/compose.yaml`): leave it alone
-   unless the release's `server/src/constants.ts` version ranges exclude its VectorChord
-   or pgvector, or upstream's compose has moved past it. Never move it to a LOWER
-   PostgreSQL major: a data directory cannot be downgraded.
+2. Copy the `database` and `redis` image references, digests included, from
+   `docker/docker-compose.yml` **at the release tag** (never `main`) into
+   `files/compose.yaml`, and re-read that file for new environment variables and mounts.
+   Never move the database to a LOWER PostgreSQL major: a data directory cannot be
+   downgraded.
 3. Trigger a database dump (Administration → Job Queues → Create Database Dump) and
    confirm the file under `backups/` on the data share.
 4. `task deploy:service -- --tags immich`, then read the landed version the play reports.
 
 | Date | Landed | Notes |
 | ---- | ------ | ----- |
-| 2026-12-20 | **v3.4.3** (server index `28d427a66d98`, ML `-rocm` index `eb784835a76b`) on PostgreSQL **19.0**, VectorChord 1.5.0, pgvector 0.8.7 | First deploy (#368), read from `/api/server/version` and `select version()` / `pg_extension` in the running containers. All four containers healthy with `no-new-privileges`. Both NFS mounts verified from inside `immich-server` (archive `ro`, data `rw`); the in-container write and the opt-in server-side write (`-e immich_prove_server_lock=true`) were both refused. Port answered from the operator subnet and timed out from the reverse-proxy host, as intended before an admin exists. Not yet exercised: GPU inference (no assets). |
+| 2026-12-20 | **v4.0.0** (server index `88829492f94a`, ML `-rocm` index `ac1d45101d1d`) on PostgreSQL **19.0**, VectorChord 1.5.0, pgvector 0.8.7 | First deploy (#368), a FRESH v4 database: `version_history` holds only `4.0.0`. Read from `/api/server/version`, `select version()` and `pg_extension` in the running containers. The stack was first brought up on v3.4.3 the same day, then wiped (stack down, `pgdata` deleted, data share emptied; zero assets existed) rather than migrated: an in-place v3 → v4 start logged a `plugin_name_uq` duplicate-key error. All four containers healthy with `no-new-privileges`. Both NFS mounts verified from inside `immich-server` (archive `ro`, data `rw`); the in-container write and the opt-in server-side write (`-e immich_prove_server_lock=true`, run on v3.4.3) were both refused. Staged proxy grant seen in both states: withheld with zero users (reverse-proxy host timed out), admitted once an admin existed (HTTP 200), withheld again after the wipe. Converged run `changed=0`; one earlier repeat failed on a transient ghcr rate-limit during `pull: always` and left the containers untouched. Not yet exercised: GPU inference (no assets). |
 
 ## GPU acceleration (AMD Radeon 890M)
 
