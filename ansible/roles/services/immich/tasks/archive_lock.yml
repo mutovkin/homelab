@@ -92,6 +92,8 @@
         state: directory
         prefix: immich-lock-probe-
       register: immich_lock_dir
+      # Scratch for a probe that removes it again: not a change to the host.
+      changed_when: false
 
     - name: Mount the archive export read-write and attempt one write
       ansible.builtin.shell:

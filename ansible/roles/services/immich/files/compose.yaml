@@ -122,13 +122,18 @@ services:
   # shared_preload_libraries to the cluster that backs joplin/nextcloud would make
   # every other service inherit Immich's upgrade constraints.
   #
-  # Upstream ships DB and server as a matched pair, and a mismatched vector extension
-  # is a failed startup, not a warning. BUMP IT WITH IMMICH, from upstream's compose at
-  # the release tag — never independently. The digest pin means Watchtower can report
-  # nothing about this container, which is why the bump rides on the server's.
+  # PostgreSQL 19, not the 14 that upstream's v3.4.3 compose still pins (#368). This
+  # database was created fresh, and Immich 4 moves its compose to this exact image
+  # (19-vectorchord1.5.0), so starting here skips a forced 14 -> 19 major upgrade.
+  # Checked against v3.4.3's server/src/constants.ts on 2026-12-20: PostgreSQL
+  # '>=14.0.0', VectorChord '>=0.3 <2', pgvector '>=0.5 <1' — this image carries
+  # 1.5.0 and 0.8.7. A vector extension outside the server's range is a failed
+  # startup, not a warning, so re-check those ranges at the release tag before any
+  # Immich bump, and bump this image only alongside one. The digest pin means
+  # Watchtower can report nothing about this container.
   immich-postgres:
     container_name: immich-postgres
-    image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf63357191b76a916ae5eb93464d65c07511da41e3bf7a8416db519b40b1c23
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0-pgvector0.8.7@sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"

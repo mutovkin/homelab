@@ -20,7 +20,7 @@ publishes a port.
 | ----------------------- | ------------------------------------------------------------------ | --------------- | ---------------------------------------------- |
 | immich-server           | `ghcr.io/immich-app/immich-server:<immich_version>`                | 2283            | API + web UI, thumbnails, transcoding (VAAPI)  |
 | immich-machine-learning | `ghcr.io/immich-app/immich-machine-learning:<immich_version>-rocm` | 3003 (internal) | Face/object/CLIP inference on the GPU (#244)   |
-| immich-postgres         | `ghcr.io/immich-app/postgres:14-vectorchord…` (digest-pinned)      | 5432 (internal) | Dedicated VectorChord-enabled PostgreSQL (#91) |
+| immich-postgres         | `ghcr.io/immich-app/postgres:19-vectorchord…` (digest-pinned)      | 5432 (internal) | Dedicated VectorChord-enabled PostgreSQL (#91) |
 | immich-redis            | `docker.io/valkey/valkey:9` (digest-pinned)                        | 6379 (internal) | Job queue                                      |
 
 The exact references and digests live in `files/compose.yaml` only (#250: one place, so
@@ -155,16 +155,20 @@ digest-pinned to upstream's references. Nothing here is auto-updated.
 1. Read the release notes for breaking changes. A **major** bump changes
    `immich_version` and, typically, the database image's PostgreSQL major: plan that as
    a migration.
-2. Copy the `database` and `redis` image references, digests included, from
-   `docker/docker-compose.yml` **at the release tag** (never `main`) into
-   `files/compose.yaml`, and re-read that file for new environment variables.
+2. Copy the `redis` image reference, digest included, from `docker/docker-compose.yml`
+   **at the release tag** (never `main`) into `files/compose.yaml`, and re-read that file
+   for new environment variables. The database image is deliberately AHEAD of upstream's
+   v3 compose (PostgreSQL 19, see the comment in `files/compose.yaml`): leave it alone
+   unless the release's `server/src/constants.ts` version ranges exclude its VectorChord
+   or pgvector, or upstream's compose has moved past it. Never move it to a LOWER
+   PostgreSQL major: a data directory cannot be downgraded.
 3. Trigger a database dump (Administration → Job Queues → Create Database Dump) and
    confirm the file under `backups/` on the data share.
 4. `task deploy:service -- --tags immich`, then read the landed version the play reports.
 
 | Date | Landed | Notes |
 | ---- | ------ | ----- |
-| 2026-12-17 | _recorded at first deploy_ | First deploy (#368) |
+| 2026-12-20 | **v3.4.3** (server index `28d427a66d98`, ML `-rocm` index `eb784835a76b`) on PostgreSQL **19.0**, VectorChord 1.5.0, pgvector 0.8.7 | First deploy (#368), read from `/api/server/version` and `select version()` / `pg_extension` in the running containers. All four containers healthy with `no-new-privileges`. Both NFS mounts verified from inside `immich-server` (archive `ro`, data `rw`); the in-container write and the opt-in server-side write (`-e immich_prove_server_lock=true`) were both refused. Port answered from the operator subnet and timed out from the reverse-proxy host, as intended before an admin exists. Not yet exercised: GPU inference (no assets). |
 
 ## GPU acceleration (AMD Radeon 890M)
 
