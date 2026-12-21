@@ -150,6 +150,32 @@ from the vault via `templates/env.j2`:
 | `IMMICH_DB_PASSWORD` | `vault_immich_db_password` (required; letters and digits only, 24+ — asserted) |
 | `IMMICH_DB_DATABASE` | `vault_immich_db_database` (default `immich`) |
 
+## Stacking (#370)
+
+Immich does not stack automatically. `scripts/immich-stack.py` groups the files of one
+shot (camera RAW, DxO DNG, exports) and the frames of a bracket or burst into one stack
+through the API, and picks the cover: a final export first, then other exports, merged
+DNGs, DxO DNGs, RAW; within a bracket, the frame nearest the middle exposure. It only
+creates, re-covers and regroups stacks. It never touches a photo, and it leaves alone any
+stack that mixes in files it would not have grouped.
+
+```bash
+# dry run (the default): prints the plan, changes nothing
+scripts/immich-stack.py --url https://photos.<domain> \
+  --key-file ~/.config/immich/stacking-api-key \
+  --path-prefix "/mnt/photos/<year>/<album>"
+# then the same command with --apply
+python3 scripts/test-immich-stack.py     # offline tests for grouping and cover choice
+```
+
+The API key needs `asset.read` and `stack.read/create/update/delete`, nothing else. It is
+run by hand from an operator machine for now; scheduling it after the nightly library
+scan is an open decision in #370.
+
+Applied so far (2026-12-20, v4.0.0): one album, 730 files → 141 stacks, 39 covered by a
+final export and 102 by a DxO DNG; a second `--apply` reported all 141 unchanged. The
+re-cover and regroup paths are covered by the offline tests only.
+
 ## Watchtower posture (#83)
 
 All four containers carry `enable` + `monitor-only`: the server and ML run one-way
