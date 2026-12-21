@@ -9,6 +9,10 @@
 #   3 from docker's own record of the bind (`RW: false`)
 # Lock 1 is proven only on request (-e immich_prove_server_lock=true), because proving
 # it needs a read-write mount attempt.
+# Both lock 2 and the server-lock probe rely on the kernel keeping SEPARATE NFS
+# superblocks for an `ro` and an `rw` mount of one export (true on this kernel, measured
+# 2026-12-20: volume `ro`, probe `rw`, same export). If a kernel bump ever shares them,
+# these asserts go red on a healthy system; they cannot go green on a writable archive.
 # /proc is read with `cat` and parsed here: the image is not guaranteed to ship findmnt.
 # mountinfo fields: [4] mount point, [5] per-mount options, then after the " - "
 # separator: filesystem type, source, superblock options.
@@ -120,6 +124,15 @@
 - name: Prove TrueNAS itself refuses writes to the archive
   when: immich_prove_server_lock | bool
   block:
+    - name: Assert the server-lock probe is aimed at one of this role's exports
+      ansible.builtin.assert:
+        that:
+          - immich_lock_probe_export in [immich_nfs_exports.photos, immich_nfs_exports.data]
+        fail_msg: >-
+          immich_lock_probe_export must be the photos export (the real test) or the data
+          export (the falsification run); got '{{ immich_lock_probe_export }}'.
+        quiet: true
+
     - name: Create a temporary mount point for the server-lock probe
       ansible.builtin.tempfile:
         state: directory
@@ -137,15 +150,17 @@
           opts="$(awk -v d="$d" '$5 == d { n = 0; for (i = 1; i <= NF; i++) if ($i == "-") n = i; print $6 " " $(n + 3) }' /proc/self/mountinfo)"
           f="$d/.immich-server-lock-probe-$$"
           if err="$(touch "$f" 2>&1)"; then
-            rm -f "$f"; verdict=WRITABLE
+            verdict=WRITABLE
+            rm -f "$f" || verdict="WRITABLE (probe file NOT removed: $f)"
           elif [[ "$err" == *"Read-only file system"* ]]; then
             verdict=refused-erofs
           else
             verdict="error: $err"
           fi
-          umount "$d"
+          # Verdict first: a failing umount must not swallow a WRITABLE.
           echo "mount-opts: $opts"
           echo "$verdict"
+          umount "$d"
         executable: /bin/bash
       register: immich_server_lock_probe
       changed_when: false

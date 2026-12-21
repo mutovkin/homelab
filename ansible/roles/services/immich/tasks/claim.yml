@@ -22,6 +22,13 @@
   register: immich_claim_container
   changed_when: false
   check_mode: false
+  # Same reasoning as the probe below: one transient docker error must not withdraw a
+  # claimed instance's grant. "no such object" is a real answer, not worth retrying.
+  until: >-
+    immich_claim_container is succeeded
+    or 'no such object' in (immich_claim_container.stderr | default('') | lower)
+  retries: 3
+  delay: 2
   ignore_errors: true
 
 - name: Count Immich users ({{ immich_claim_phase }})

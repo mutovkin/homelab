@@ -119,7 +119,7 @@ loaded table always reflects the running instance.
 
 First run:
 
-1. Deploy. The play ends with "Immich has NO users".
+1. Deploy. The play ends with "Immich has NO active admin".
 2. From the operator subnet, open `http://<CT 201 address>:2283` and register the admin.
 3. Deploy again. The probe now reads one user and the proxy's address is admitted.
 4. Create the proxy host for `photos.<domain>` in the reverse proxy (WebSocket support

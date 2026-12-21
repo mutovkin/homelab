@@ -176,11 +176,11 @@
   ansible.builtin.debug:
     msg: >-
       {% if immich_claim_probe is succeeded and (immich_claim_probe.stdout | default('') | trim) == '0' %}
-      Immich has NO users: the reverse proxy is withheld (fails closed). From the operator
-      subnet open http://{{ ansible_host | default(inventory_hostname) }}:{{ immich_port }},
-      register the admin account, then re-run this deploy.
+      Immich has NO active admin: the reverse proxy is withheld (fails closed). On a new
+      instance, open http://{{ ansible_host | default(inventory_hostname) }}:{{ immich_port }}
+      from the operator subnet, register the admin account, then re-run this deploy.
       {% else %}
-      The user-count probe FAILED or did not run (not a zero count): the reverse proxy is
+      The admin-count probe FAILED or did not run (not a zero count): the reverse proxy is
       withheld. Read the probe result above before creating an account.
       {% endif %}
   when:
