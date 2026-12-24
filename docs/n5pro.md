@@ -268,10 +268,11 @@ task infra:guests -- --limit n5pro_docker -e apt_apply_pending_upgrades=true
 So nothing bumps ROCm behind your back.
 
 **Layout.** ROCm 10 installs to `/opt/rocm/core-10.2/` — `/opt/rocm` is a real
-directory now, not the update-alternatives symlink the 7.x packages used, and the apt
-packages create **no** `/opt/rocm/bin` compatibility link. So `/etc/profile.d/rocm.sh`
-exports `ROCM_PATH`/`HIP_PATH`/`PATH`/`LD_LIBRARY_PATH` against the versioned root, and
-anything invoking a ROCm binary non-interactively must use the full path:
+directory now, not the update-alternatives symlink the 7.x packages used. On 10.2 the
+packages register `/opt/rocm/{bin,lib,include,core,…}` through update-alternatives
+(checked on CT 201, #378). `/etc/profile.d/rocm.sh` still exports
+`ROCM_PATH`/`HIP_PATH`/`PATH`/`LD_LIBRARY_PATH` against the versioned root on purpose, so
+the environment follows the pin. Prefer the versioned path in scripts too:
 
 ```bash
 /opt/rocm/core-10.2/bin/rocminfo | grep gfx                             # -> gfx1150
