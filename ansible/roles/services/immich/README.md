@@ -168,17 +168,17 @@ to Watchtower, so v4.0.1 went unnoticed. What makes this tolerable:
 newer one migrated. So restore the pre-update dump BEFORE the old version starts. Anything
 written since that dump is lost from the database. On CT 201:
 
-1. Stop the apps and keep the boot heal from starting `v4` again. The deploy in step 4
-   re-enables it.
+1. Copy the pre-update dump to the CT, stop the apps, and keep the boot heal from starting
+   `v4` again (the deploy in step 4 re-enables it). The nightly dumps are in `backups/` on
+   the data share, named with the version that wrote them.
 
    ```bash
-   systemctl disable --now immich-nfs-heal.service
+   docker cp immich-server:/data/backups/<dump>.sql.gz /data/backups/ &&
+   systemctl disable --now immich-nfs-heal.service &&
    docker stop immich-server immich-machine-learning
    ```
 
-2. Pick the dump and set the current database aside. The nightly dumps are in `backups/`
-   on the data share, named with the version that wrote them. Copy the chosen one to
-   `/data/backups/` on the CT, because `immich-server` is stopped.
+2. Set the current database aside and check the dump.
 
    ```bash
    set -o pipefail
@@ -186,7 +186,7 @@ written since that dump is lost from the database. On CT 201:
    U=$(docker exec immich-postgres printenv POSTGRES_USER)
    D=$(docker exec immich-postgres printenv POSTGRES_DB)
    (umask 077; docker exec immich-postgres pg_dump --clean --if-exists -U "$U" -d "$D" \
-     | gzip -1 > /data/backups/immich-before-rollback.sql.gz) && gzip -t "$DUMP" && echo OK
+     | gzip -1 > /data/backups/immich-before-rollback-$(date +%Y%m%dT%H%M%S).sql.gz) && gzip -t "$DUMP" && echo OK
    ```
 
 3. Only after that `OK`, restore into an EMPTY database. `--clean` alone would leave
@@ -202,7 +202,7 @@ written since that dump is lost from the database. On CT 201:
      -c 'select count(*) from asset' -c 'select count(*) from "user" where "isAdmin"'
    ```
 
-   Stop here if the admin count is 0: a server with no admin lets its first visitor claim it.
+   Stop here if the admin count is 0 or the query errors: a server with no admin lets its first visitor claim it.
 
 4. Set `immich_version: vX.Y.Z` in `defaults/main.yml` (not `-e`: the next plain deploy
    would migrate forward again), then `task deploy:service -- --tags immich`.
@@ -237,7 +237,7 @@ notes ask for a newer database image.
 | Date | Landed | Notes |
 | ---- | ------ | ----- |
 | 2026-12-20 | **v4.0.0** (server index `88829492f94a`, ML `-rocm` index `ac1d45101d1d`) on PostgreSQL **19.0**, VectorChord 1.5.0, pgvector 0.8.7 | First deploy (#368), a FRESH v4 database: `version_history` holds only `4.0.0`. Read from `/api/server/version`, `select version()` and `pg_extension` in the running containers. The stack was first brought up on v3.4.3 the same day, then wiped (stack down, `pgdata` deleted, data share emptied; zero assets existed) rather than migrated: an in-place v3 → v4 start logged a `plugin_name_uq` duplicate-key error. All four containers healthy with `no-new-privileges`. Both NFS mounts verified from inside `immich-server` (archive `ro`, data `rw`); the in-container write and the opt-in server-side write (`-e immich_prove_server_lock=true`, run on v3.4.3) were both refused. Staged proxy grant seen in both states: withheld with zero users (reverse-proxy host timed out), admitted once an admin existed (HTTP 200), withheld again after the wipe. Converged run `changed=0`; one earlier repeat failed on a transient ghcr rate-limit during `pull: always` and left the containers untouched. GPU inference exercised by a one-album scan (730 files): CLIP, face and OCR models compiled for `MIGraphXExecutionProvider` with no CPU fallback, `gpu_busy_percent` 0 → 19–31, VRAM 0.2 → 0.9 GiB; 729/730 indexed, 281 faces. Previews 730/730 (RW2, DxO DNG, JPEG XL), 440 MB of `thumbs/` (~0.6 MB/file), about 40 RW2/min at the default concurrency. OCR recompiles its models repeatedly and timed out 4 ML jobs (#371). Claim probe falsified with an admin present: `-e '{"immich_claim_probe_sql":"select count(*) from no_such_table"}'` → probe failed (ignored=2), proxy withheld with the "probe FAILED" message and timed out from the proxy host; the next plain run re-admitted it, no container recreated. After review: tag pinned `v4` → `v4.0.0` (server and ML recreated on the same images); the server-lock probe now requires its own mount to read `rw` and the refusal to be EROFS — seen RED aimed at the read-write data export (`-e immich_lock_probe_export=<data export>` → `WRITABLE`, its own fail_msg, `changed=0`) and GREEN on the archive (`mount-opts: rw,… rw,…` / `refused-erofs`); a `-v` run of the whole role prints no `POSTGRES_PASSWORD`. The separate lock-2 (superblock `ro`) and lock-3 (`RW=false`) asserts are live-green only: neither has been seen to fail. |
-| 2026-12-24 | v4.0.0 → **v4.0.1** (server `f77527b0defb`, ML `-rocm` `a70cb3266184`), then switched to the `v4` family (#380) | Patch release: image-processing, plugin-upgrade and library fixes. Its one breaking change, VectorChord 0.4 minimum, doesn't reach us (1.5.0). Upstream's compose at the tag differs only by dropping the database digest; ours stays pinned to the same image. Pre-update dump `immich-pgdump-pre-4.0.1-20261224T064021Z.sql.gz` in `/data/backups` on CT 201, 25,330,025 bytes, completion marker and `gzip -t` OK. Applied 06:40:39–06:41:15Z; a second run reported `changed=0`. Identical before and after: 730 assets, 729 embeddings, 281 faces, 19 people, 111 OCR boxes, 89 tables. ML answered on `MIGraphXExecutionProvider`; `av1_vaapi` encodes. No client was tested. |
+| 2026-12-24 | v4.0.0 → **v4.0.1** (server `f77527b0defb`, ML `-rocm` `a70cb3266184`), then switched to the `v4` family (#380) | Patch release: image-processing, plugin-upgrade and library fixes. Its one breaking change, VectorChord 0.4 minimum, doesn't reach us (1.5.0). Upstream's compose at the tag differs only by dropping the database digest; ours stays pinned to the same image. Pre-update dump `immich-pgdump-pre-4.0.1-20261224T064021Z.sql.gz` in `/data/backups` on CT 201, 25,330,025 bytes, completion marker and `gzip -t` OK. Applied 06:40:39–06:41:15Z; a second run reported `changed=0`. Identical before and after: 730 assets, 729 embeddings, 281 faces, 19 people, 111 OCR boxes, 89 tables and views. ML answered on `MIGraphXExecutionProvider`; `av1_vaapi` encodes. No client was tested. |
 
 ## GPU acceleration (AMD Radeon 890M)
 
