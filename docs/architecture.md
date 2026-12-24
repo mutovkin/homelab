@@ -91,6 +91,7 @@ All Docker networks use 172.x.x.x subnets to avoid conflicts with the LAN (192.1
 | NextCloud      | `nextcloud_network`         | 172.29.0.0/24 | 172.29.0.1 |
 | Immich         | `immich_network`            | 172.31.0.0/24 | 172.31.0.1 |
 | Navidrome      | `navidrome_network`         | 172.30.0.0/24 | 172.30.0.1 |
+| ImmichFrame → Immich | `immich_network` (shared, external) | 172.31.0.0/24 | 172.31.0.1 |
 | NextCloud → PG | `postgres_network` (shared) | 172.21.0.0/24 | 172.21.0.1 |
 
 Immich deliberately does **not** attach to `postgres_network`: it runs its own
@@ -188,6 +189,7 @@ on CT-201):
 | ------------- | ------------------------------ |
 | 3483 tcp+udp  | LMS (Slimproto control + discovery) |
 | 4533          | Navidrome (nftables allowlist; NPM admitted only once an admin exists) |
+| 8087          | ImmichFrame (nftables allowlist: reverse proxy + operator subnet) |
 | 9000          | Portainer (nftables allowlist) |
 | 9001          | LMS (web UI)                   |
 | 9090          | LMS (CLI / JSON-RPC)           |

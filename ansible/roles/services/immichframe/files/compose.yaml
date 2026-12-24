@@ -1,0 +1,38 @@
+# ImmichFrame server (#384). Configuration is the read-only Settings.yml the role
+# templates; nothing in this stack is writable state.
+services:
+  immichframe:
+    # Floating tag, updated only by a deliberate deploy (the pipeline's `pull: always`):
+    # see the watchtower labels below. v1.0.41.0 is the first release that works with
+    # Immich v4; the role asserts the landed version.
+    image: ghcr.io/immichframe/immichframe:latest
+    container_name: immichframe
+    restart: unless-stopped
+    security_opt:
+      - "apparmor:unconfined"
+      - "no-new-privileges:true"
+    labels:
+      # Notified, never auto-updated: floating tag + bind-mounted config that stops
+      # startup on an unknown key (the vector/telegraf class in watchtower/README.md).
+      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.monitor-only=true"
+    ports:
+      - "${IMMICHFRAME_PORT:?required}:8080"
+    environment:
+      TZ: ${TIMEZONE:?required}
+      # file: Settings.yml is the only source of settings, the admin UI at /admin is
+      # off and the config directory is never written. The upstream default
+      # (`database`) imports the file once and then ignores it, which would make the
+      # repo copy decorative.
+      IMMICHFRAME_CONFIG_SOURCE: file
+    volumes:
+      - ${IMMICHFRAME_CONFIG_DIR:?required}:/app/Config:ro
+    networks:
+      - immich_network
+
+networks:
+  # Immich's own network (roles/services/immich). External: this stack never creates
+  # or removes it, and fails to start if Immich has not been deployed.
+  immich_network:
+    name: ${IMMICHFRAME_IMMICH_NETWORK:?required}
+    external: true

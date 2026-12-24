@@ -1,0 +1,36 @@
+---
+# ImmichFrame server (#384): slideshow front end for Immich, used by the ImmichFrame app
+# on the photo frames and by any browser.
+
+# Host port. The container listens on 8080, which is NextCloud's planned port here.
+immichframe_port: 8087
+
+# The image runs as uid 1000 (image config `User: 1000`, read from the registry for
+# v1.0.41.0). The config directory is mounted read-only, so it only has to be READABLE
+# by that uid.
+immichframe_uid: 1000
+immichframe_gid: 1000
+
+immichframe_config_dir: "{{ data_mount }}/immichframe/config"
+
+# Immich as the frame reaches it: by container name over immich_network, which this
+# stack joins as an external network. No proxy hop, no firewall grant, no TLS.
+immichframe_immich_url: "http://immich-server:{{ immich_port | default(2283) }}"
+immichframe_immich_network: immich_network
+
+# Settings.yml is rendered from the two mappings below (templates/Settings.yml.j2).
+# ImmichFrame runs in FILE mode, which refuses to start on an unknown key, so a typo
+# here fails the deploy rather than being ignored. Keys and their upstream defaults:
+# docker/Settings.example.yml in the ImmichFrame repository at the running version.
+# Set only what differs from upstream. The role owns four keys and refuses them here:
+# General.AuthenticationSecret, and the account's ImmichServerUrl, ApiKey, ApiKeyFile.
+immichframe_general: {}
+# What the frames show: Albums, People, Tags, Rating, ShowFavorites, ShowMemories, ...
+# Empty means every image the API key's user can see.
+immichframe_account: {}
+
+# Sources admitted to the published port (nft_scoped_fw). Set in host_vars; empty fails
+# the role. There is no "staged" list as for Immich: nothing can be claimed here, and
+# every API route requires the AuthenticationSecret.
+immichframe_firewall:
+  always: []

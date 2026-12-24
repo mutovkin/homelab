@@ -1,0 +1,163 @@
+---
+# ImmichFrame (#384). Order:
+#   config asserts -> firewall -> config files -> _deploy -> restart if the config is
+#   newer than the running container -> readiness -> proof that the frame serves
+#   assets from Immich -> landed version.
+
+# --- Config asserts (by name; never print a value) ---
+- name: Assert ImmichFrame configuration
+  ansible.builtin.assert:
+    that:
+      # The stack joins Immich's network and talks to immich-server by name.
+      - "'immich' in services"
+      - services.index('immich') < services.index('immichframe')
+      - immichframe_firewall.always | default([]) | length > 0
+      - immichframe_general is mapping
+      - immichframe_account is mapping
+      - "'AuthenticationSecret' not in immichframe_general"
+      - immichframe_account.keys() | intersect(['ImmichServerUrl', 'ApiKey', 'ApiKeyFile']) | length == 0
+      - immichframe_config_dir is match('^/[A-Za-z0-9_./-]+$')
+    fail_msg: >-
+      ImmichFrame config invalid: 'immich' must be in this host's services list BEFORE
+      'immichframe'; immichframe_firewall.always must list at least one source in
+      host_vars; immichframe_general and immichframe_account must be mappings and must
+      not set AuthenticationSecret, ImmichServerUrl, ApiKey or ApiKeyFile (the role
+      owns those); immichframe_config_dir must be an absolute path.
+    quiet: true
+
+- name: Assert the ImmichFrame secrets are vaulted
+  ansible.builtin.assert:
+    that:
+      - vault_immichframe_api_key | default('') | string | length >= 20
+      - vault_immichframe_api_key | default('') | string is match('^[A-Za-z0-9_-]+$')
+      # The secret travels in a URL (?authsecret=) and is typed into the app.
+      - vault_immichframe_auth_secret | default('') | string | length >= 24
+      - vault_immichframe_auth_secret | default('') | string is match('^[A-Za-z0-9_-]+$')
+    fail_msg: >-
+      vault_immichframe_api_key (an Immich API key with the permissions listed in the
+      role README) and vault_immichframe_auth_secret (24+ characters) must be set in
+      host_vars vault.yml, using only letters, digits, '-' and '_'.
+    quiet: true
+
+# --- Firewall, before the port is ever published ---
+- name: Restrict the ImmichFrame port to approved sources
+  ansible.builtin.include_role:
+    name: nft_scoped_fw
+  vars:
+    nft_fw_name: immichframe
+    nft_fw_description: ImmichFrame firewall (Ansible-managed nftables table inet immichframe_fw)
+    nft_fw_ports: "{{ {immichframe_port | int: immichframe_firewall.always} }}"
+
+# --- Configuration: the role deploys the files the compose file bind-mounts ---
+- name: Create the ImmichFrame config directory
+  ansible.builtin.file:
+    path: "{{ immichframe_config_dir }}"
+    state: directory
+    owner: "{{ immichframe_uid }}"
+    group: "{{ immichframe_gid }}"
+    mode: "0500"
+
+# Both files hold a secret: template (the value never enters module args) + diff: false.
+- name: Template the ImmichFrame settings and API key file
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ immichframe_config_dir }}/{{ item }}"
+    owner: "{{ immichframe_uid }}"
+    group: "{{ immichframe_gid }}"
+    mode: "0400"
+  diff: false
+  loop:
+    - Settings.yml
+    - api.key
+
+- name: Deploy ImmichFrame via the shared service pipeline
+  ansible.builtin.include_role:
+    name: services/_deploy
+  vars:
+    svc: immichframe
+
+# File mode reads Settings.yml once at startup and compose ignores bind-mount content,
+# so a config change needs a restart. Decided from durable state (file mtime against
+# the container's start time), not from this run's `changed`: a run that dies between
+# the template and here still restarts on the next one. A container this run created
+# started after the files were written and is left alone.
+- name: Restart ImmichFrame when its config is newer than the running container
+  ansible.builtin.shell: |
+    set -eu
+    started=$(date -d "$(docker inspect --format '{{ '{{.State.StartedAt}}' }}' immichframe)" +%s)
+    for f in Settings.yml api.key; do
+      if [ "$(stat -c %Y "{{ immichframe_config_dir }}/$f")" -ge "$started" ]; then
+        docker restart immichframe >/dev/null
+        echo restarted
+        exit 0
+      fi
+    done
+    echo current
+  args:
+    executable: /bin/sh
+  register: immichframe_restart
+  changed_when: "'restarted' in immichframe_restart.stdout"
+  when: not ansible_check_mode
+
+# An invalid Settings.yml stops startup, so this is also the config's syntax check.
+- name: Wait for ImmichFrame to answer
+  ansible.builtin.uri:
+    url: "http://localhost:{{ immichframe_port }}/api/Config/Version"
+    status_code: 200
+    return_content: true
+  register: immichframe_version
+  until: immichframe_version is succeeded
+  retries: 30
+  delay: 4
+  changed_when: false
+  when: not ansible_check_mode
+
+# "The container answers" says nothing about Immich: with a wrong key or URL the frame
+# starts, logs a warning and shows nothing. Ask it for its asset list, which it can only
+# build by calling Immich with the key. The secret reaches curl through the environment,
+# never through argv or the registered result.
+- name: Ask ImmichFrame for its asset list
+  ansible.builtin.shell: |
+    set -eu
+    curl -sS -m 60 -o /tmp/immichframe-assets.json -w '%{http_code}' \
+      -H "Authorization: Bearer $IMMICHFRAME_SECRET" \
+      "http://localhost:{{ immichframe_port }}/api/Asset?clientIdentifier=ansible-probe"
+    echo
+    python3 -c 'import json; d = json.load(open("/tmp/immichframe-assets.json")); print(len(d) if isinstance(d, list) else "not-a-list")'
+    rm -f /tmp/immichframe-assets.json
+  args:
+    executable: /bin/sh
+  environment:
+    IMMICHFRAME_SECRET: "{{ vault_immichframe_auth_secret }}"
+  register: immichframe_assets
+  until: immichframe_assets is succeeded and (immichframe_assets.stdout_lines | default(['']))[0] == '200'
+  retries: 5
+  delay: 6
+  changed_when: false
+  ignore_errors: true
+  when: not ansible_check_mode
+
+- name: Assert ImmichFrame serves assets from Immich and runs a v4-capable release
+  ansible.builtin.assert:
+    that:
+      - immichframe_assets is not failed
+      - immichframe_assets.stdout_lines | length == 2
+      - immichframe_assets.stdout_lines[0] == '200'
+      - immichframe_assets.stdout_lines[1] is match('^[0-9]+$')
+      - immichframe_assets.stdout_lines[1] | int > 0
+      - immichframe_landed_version is version('1.0.41.0', '>=')
+    fail_msg: >-
+      ImmichFrame is up but not usable: asset request returned HTTP
+      {{ (immichframe_assets.stdout_lines | default(['?']))[0] }} with
+      {{ (immichframe_assets.stdout_lines | default(['?', '?']))[1] | default('?') }}
+      asset(s), running version {{ immichframe_landed_version }}. 401 means the
+      AuthenticationSecret did not load; 0 assets or a 5xx means the frame cannot read
+      Immich (API key, its permissions, or the filters in immichframe_account match
+      nothing); a version below 1.0.41.0 cannot talk to Immich v4.
+      Check `docker logs immichframe`.
+    success_msg: >-
+      ImmichFrame {{ immichframe_landed_version }} serves
+      {{ (immichframe_assets.stdout_lines | default(['', '?']))[1] | default('?') }} asset(s) from Immich.
+  vars:
+    immichframe_landed_version: "{{ immichframe_version.content | default('0') | regex_search('[0-9]+(\\.[0-9]+)+') | default('0', true) }}"
+  when: not ansible_check_mode

@@ -1,0 +1,10 @@
+# Managed by Ansible (roles/services/immichframe). Do not edit on the host.
+# ImmichFrame reads this once at startup (file mode); the role restarts the container
+# when it changes. Edit immichframe_general / immichframe_account in host_vars.
+{{ {
+  'General': immichframe_general | combine({'AuthenticationSecret': vault_immichframe_auth_secret}),
+  'Accounts': [immichframe_account | combine({
+    'ImmichServerUrl': immichframe_immich_url,
+    'ApiKeyFile': '/app/Config/api.key',
+  })],
+} | to_nice_yaml(indent=2, sort_keys=false) }}

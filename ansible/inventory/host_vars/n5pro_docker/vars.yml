@@ -54,6 +54,9 @@ services:
   # photo archive mounted read-only as an external library. Server and
   # ML auto-update within `v4` by operator choice (#380); database and valkey are pinned.
   - immich
+  # Slideshow server for the photo frames (#384). Joins Immich's network, so it must
+  # come AFTER immich; proxied as frame.<domain>.
+  - immichframe
 # services:
 #   - postgresql
 #   - frigate
@@ -149,6 +152,14 @@ immich_firewall:
   always:
     - 192.168.48.0/24 # operator workstation subnet
   staged:
+    - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
+
+# ImmichFrame's published port (roles/services/immichframe, #384). One list: there is
+# nothing to claim, and every API route requires the frame's AuthenticationSecret. The
+# frames themselves connect through the reverse proxy, never to this port.
+immichframe_firewall:
+  always:
+    - 192.168.48.0/24 # operator workstation subnet
     - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
 
 # --- mcl_lms_hook (#262) ------------------------------------------------------
