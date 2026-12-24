@@ -12,8 +12,9 @@
 # Both NFS paths ride the host-only vmbr2 bridge (TrueNAS 10.99.99.2, this CT 10.99.99.3).
 #
 # Image references mirror upstream's docker/docker-compose.yml AT THE RELEASE TAG (never
-# `main`, which can already carry the next major's database image). Verified 2026-12-20
-# against v4.0.0. Bump all of them together (README "Bumping").
+# `main`, which can already carry the next major's database image). Verified 2026-12-24
+# against v4.0.1. Server and ML follow the `v4` tag; the database and valkey digests move
+# only by hand (README "Bumping").
 #
 # Ports (published on the host, allowlisted by the role's nftables table inet immich_fw):
 #   2283/TCP — web UI + API (the reverse proxy fronts it)
@@ -21,20 +22,18 @@
 services:
   immich-server:
     container_name: immich-server
-    # An exact release (README "Watchtower posture"): neither `release`, which floats
-    # across majors, nor the `v4` family, which `pull: always` would move on any deploy.
+    # The `v4` family by operator choice (README "Watchtower posture"), never `release`,
+    # which floats across majors.
     image: "ghcr.io/immich-app/immich-server:${IMMICH_VERSION:?required}"
     restart: unless-stopped
     security_opt:
       - "apparmor:unconfined"
       - "no-new-privileges:true"
     labels:
-      # Stateful and schema-migrating: every release runs one-way postgres migrations
-      # against the photo library. "enable" keeps it counted in scanned=N and
-      # "monitor-only" stops Watchtower touching it; the exact tag means it reports
-      # nothing. Update deliberately: bump immich_version after a DB dump (#83).
+      # enable WITHOUT monitor-only: a deliberate exception to the #83 posture for a
+      # schema-migrating service, chosen by the operator (#380). Immich's own 02:00
+      # database dump is the rollback point (watchtower README, "Update Posture").
       - "com.centurylinklabs.watchtower.enable=true"
-      - "com.centurylinklabs.watchtower.monitor-only=true"
     ports:
       - "${IMMICH_PORT:?required}:2283"
     environment:
@@ -86,11 +85,9 @@ services:
       - "apparmor:unconfined"
       - "no-new-privileges:true"
     labels:
-      # Stateless itself, but Immich requires server and ML to run the same release —
-      # auto-updating one alone breaks lockstep. Never auto-updated; it moves together
-      # with immich-server on a deliberate immich_version bump (#83).
+      # Must run the same release as immich-server, so it carries the same posture and
+      # tag family: Watchtower moves both in one session (#380). Never change one alone.
       - "com.centurylinklabs.watchtower.enable=true"
-      - "com.centurylinklabs.watchtower.monitor-only=true"
     environment:
       # Immich's own default (300), made explicit — NOT a mitigation. Verified
       # 2026-08-31 against upstream `machine-learning/immich_ml/config.py`

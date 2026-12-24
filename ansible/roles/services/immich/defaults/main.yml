@@ -5,11 +5,11 @@
 immich_port: 2283
 
 # Image tag for immich-server and immich-machine-learning (`<tag>` and `<tag>-rocm`).
-# An EXACT release. Upstream's example.env pins only the major (`IMMICH_VERSION=v4`),
-# but `_deploy` pulls on every run, so a floating tag would let any services deploy land
-# a new release and run its one-way database migrations unannounced. Bump it together
-# with the two digest pins in files/compose.yaml (README "Bumping").
-immich_version: v4.0.0
+# The major family, as upstream documents (`IMMICH_VERSION=v4`): minor and patch releases
+# arrive through Watchtower's 04:30 scan or any deploy, by operator choice (#380; README
+# "Watchtower posture"). Upstream limits breaking changes to majors. Set an exact release
+# (`v4.0.1`) only to roll back. A new MAJOR is a planned migration (README "Bumping").
+immich_version: v4
 
 # TrueNAS exports (README "TrueNAS shares"). EMPTY on purpose: the paths are per-host in
 # inventory, and the role asserts both are set. Each value is the volume's device path
