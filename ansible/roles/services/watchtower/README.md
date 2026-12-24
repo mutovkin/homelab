@@ -54,17 +54,17 @@ choice is whether it *also* carries `monitor-only=true`.
 
 | Class | Labels | Services |
 | ----- | ------ | -------- |
-| Stateful / schema-migrating | `enable` + `monitor-only` | postgres, joplin-server, grafana, victoriametrics, victorialogs, nextcloud, immich-server, immich-machine-learning (lockstep with server), frigate |
+| Stateful / schema-migrating | `enable` + `monitor-only` | postgres, joplin-server, grafana, victoriametrics, victorialogs, nextcloud, immich-postgres, immich-redis, frigate |
 | Proven breaking-change history | `enable` + `monitor-only` | vector (0.57 shipped two breaking changes and killed the log pipeline for ~30 days), telegraf (same shape: floating tag + bind-mounted config) |
 | Secrets store / socket holder | `enable` + `monitor-only` | vaultwarden, portainer, telegraf, watchtower itself |
-| Restart-tolerant, low blast radius | `enable` only (auto-updates) | searxng, lms, pgadmin4, navidrome, immich-redis, nextcloud-redis |
+| Restart-tolerant, low blast radius | `enable` only (auto-updates) | searxng, lms, pgadmin4, navidrome, immich-server, immich-machine-learning, nextcloud-redis |
 
 Note `telegraf` qualifies twice over. It bind-mounts `/var/run/docker.sock`, and the
 `:ro` flag on a unix socket is cosmetic — the Docker API is bidirectional over that
 socket regardless — so it is a socket holder by the same rule that covers portainer and
 watchtower.
 
-`pgadmin4` and `navidrome` are the entries in the auto row that are **not** stateless.
+`pgadmin4`, `navidrome` and `immich-server` are the entries in the auto row that are **not** stateless.
 
 `pgadmin4` keeps a
 schema-migrating SQLite config DB holding saved database credentials. It stays on auto
@@ -87,6 +87,12 @@ minor-floating tag to pin to. What makes auto-update tolerable here:
   so read the release notes the update mail points to;
 - Navidrome's 2026 advisory cadence (17 in September, four High) is the case for
   prompt updates on a proxied login page.
+
+`immich-server` (#380) is the same kind of operator-chosen exception: it runs one-way
+PostgreSQL migrations, on the `v4` family, so majors never arrive unattended. Its built-in
+02:00 dump precedes the 04:30 scan and is the rollback point. `immich-machine-learning`
+must match the server's release and carries the same labels. See
+`roles/services/immich/README.md`, "Watchtower posture".
 
 Monitor-only services are **not** frozen — they are updated deliberately. The shared
 `services/_deploy` role runs `pull: always`, so `task deploy:service -- --tags <svc>`
