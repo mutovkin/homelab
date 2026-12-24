@@ -86,6 +86,12 @@ tasks:
     cmds:
       - ansible-playbook playbooks/configure-guests.yml -e apt_dist_upgrade=true {{.CLI_ARGS}}
 
+  upgrade:hosts:
+    desc: 'Dist-upgrade the Proxmox hosts one at a time (add -e reboot=true to reboot into a new kernel)'
+    dir: '{{.ANSIBLE_DIR}}'
+    cmds:
+      - ansible-playbook playbooks/upgrade-hosts.yml {{.CLI_ARGS}}
+
   # === Ansible Utilities ===
   lint:vault-leaks:
     desc: Fail if any ansible-vault value appears in plaintext in a tracked file (public repo, #333)

@@ -470,7 +470,8 @@
 #      guard was falsified OFFLINE against exactly that output, with a passing
 #      positive control (#247; the harness shape is in docs/solutions/
 #      conventions/prove-a-guard-whose-failing-state-cannot-exist-yet.md).
-#      The first real release bump is its first chance to fire on real input.
+#      The first real release bump (10.0 -> 10.2, #378) passed it; it has not
+#      fired on real input.
 - name: Assert the pinned ROCm package is not itself in the stale set
   ansible.builtin.assert:
     that:

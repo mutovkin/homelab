@@ -1,0 +1,80 @@
+---
+# Dist-upgrade the Proxmox hosts themselves, one at a time, with an opt-in reboot (#378).
+# Separate from proxmox-hosts.yml so a security update never drags unrelated role drift along.
+#   task upgrade:hosts -- --limit n5pro                  # packages only
+#   task upgrade:hosts -- --limit n5pro -e reboot=true   # packages, then reboot if pending
+# A reboot takes down every guest on the host; it is never implied.
+- name: Upgrade Proxmox hosts
+  hosts: proxmox_hosts
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Upgrade all packages (dist-upgrade)
+      ansible.builtin.apt:
+        upgrade: dist
+        update_cache: true
+
+    # Durable state, not the task's `changed`: a run that dies after the upgrade must
+    # still find the pending reboot on the next one.
+    - name: Read running kernel and newest installed kernel
+      ansible.builtin.shell: |
+        set -euo pipefail
+        uname -r
+        ls /boot/vmlinuz-*-pve | sed 's|/boot/vmlinuz-||' | sort -V | tail -1
+      args:
+        executable: /bin/bash
+      register: host_kernels
+      changed_when: false
+      check_mode: false
+
+    - name: Report whether a reboot is pending
+      ansible.builtin.debug:
+        msg: "running {{ host_kernels.stdout_lines[0] }}, newest installed {{ host_kernels.stdout_lines[1] }}"
+
+    - name: Reboot into the newest kernel
+      when:
+        - reboot | default(false) | bool
+        - host_kernels.stdout_lines[0] != host_kernels.stdout_lines[1]
+        - not ansible_check_mode
+      block:
+        # Lists version directories only; it does not prove the copied files are complete.
+        - name: Check the boot partition lists the new kernel
+          ansible.builtin.command: proxmox-boot-tool status
+          register: host_esp
+          changed_when: false
+          failed_when: host_esp.rc != 0 or host_kernels.stdout_lines[1] not in host_esp.stdout
+
+        - name: Reboot the host
+          ansible.builtin.reboot:
+            reboot_timeout: 1200
+
+        - name: Confirm the host runs the new kernel
+          ansible.builtin.command: uname -r
+          register: host_after
+          changed_when: false
+          failed_when: host_after.stdout != host_kernels.stdout_lines[1]
+
+    # Outside the reboot block and read from each guest's config, so a re-run after an
+    # interrupted reboot still checks. An onboot guest you stopped on purpose fails here.
+    - name: Wait for every onboot guest to be running
+      ansible.builtin.shell: |
+        set -euo pipefail
+        qms=$(qm list | awk 'NR > 1 {print $1 ":" $3}')
+        cts=$(pct list | awk 'NR > 1 {print $1 ":" $2}')
+        for g in $qms; do
+          cfg=$(qm config "${g%%:*}")
+          if grep -qx 'onboot: 1' <<< "$cfg" && [ "${g#*:}" != running ]; then echo "VM ${g%%:*}"; fi
+        done
+        for g in $cts; do
+          cfg=$(pct config "${g%%:*}")
+          if grep -qx 'onboot: 1' <<< "$cfg" && [ "${g#*:}" != running ]; then echo "CT ${g%%:*}"; fi
+        done
+      args:
+        executable: /bin/bash
+      register: host_guests_down
+      changed_when: false
+      check_mode: false
+      until: host_guests_down.rc == 0 and host_guests_down.stdout == ''
+      retries: "{{ guest_wait_retries | default(60) }}"
+      delay: 10
