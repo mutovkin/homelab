@@ -51,7 +51,8 @@ services:
   # operator choice — the exception is written up in roles/services/watchtower/README.md.
   - navidrome
   # Photo and video library (#368): media location on its own TrueNAS share, the existing
-  # photo archive mounted read-only as an external library. Never auto-updated.
+  # photo archive mounted read-only as an external library. Server and
+  # ML auto-update within `v4` by operator choice (#380); database and valkey are pinned.
   - immich
 # services:
 #   - postgresql

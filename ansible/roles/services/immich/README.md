@@ -164,10 +164,53 @@ to Watchtower, so v4.0.1 went unnoticed. What makes this tolerable:
   has published only one of the two images at scan time, they differ until the next scan.
 - The database and valkey stay digest-pinned with `monitor-only`. They never move alone.
 
-**Rollback.** Migrations are one-way and `WATCHTOWER_CLEANUP` deletes the old image. Deploy
-the previous exact release (`-e immich_version=vX.Y.Z`) and restore the dump taken before
-the update; its file name carries the version. Until `immich_version` is pinned in
-`defaults/main.yml`, the next plain deploy returns to `v4`.
+**Rollback.** Migrations are one-way: an older server refuses to start on a database a
+newer one migrated. So restore the pre-update dump BEFORE the old version starts. Anything
+written since that dump is lost from the database. On CT 201:
+
+1. Stop the apps and keep the boot heal from starting `v4` again. The deploy in step 4
+   re-enables it.
+
+   ```bash
+   systemctl disable --now immich-nfs-heal.service
+   docker stop immich-server immich-machine-learning
+   ```
+
+2. Pick the dump and set the current database aside. The nightly dumps are in `backups/`
+   on the data share, named with the version that wrote them. Copy the chosen one to
+   `/data/backups/` on the CT, because `immich-server` is stopped.
+
+   ```bash
+   set -o pipefail
+   DUMP=/data/backups/<dump>.sql.gz
+   U=$(docker exec immich-postgres printenv POSTGRES_USER)
+   D=$(docker exec immich-postgres printenv POSTGRES_DB)
+   (umask 077; docker exec immich-postgres pg_dump --clean --if-exists -U "$U" -d "$D" \
+     | gzip -1 > /data/backups/immich-before-rollback.sql.gz) && gzip -t "$DUMP" && echo OK
+   ```
+
+3. Only after that `OK`, restore into an EMPTY database. `--clean` alone would leave
+   tables the newer release added. The `sed` is upstream's.
+
+   ```bash
+   docker exec immich-postgres dropdb -U "$U" --maintenance-db=postgres --force "$D" &&
+   docker exec immich-postgres createdb -U "$U" --maintenance-db=postgres "$D" &&
+   gunzip -c "$DUMP" \
+     | sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" \
+     | docker exec -i immich-postgres psql -Xq -U "$U" -d "$D" --single-transaction -v ON_ERROR_STOP=on
+   docker exec immich-postgres psql -XAt -U "$U" -d "$D" \
+     -c 'select count(*) from asset' -c 'select count(*) from "user" where "isAdmin"'
+   ```
+
+   Stop here if the admin count is 0: a server with no admin lets its first visitor claim it.
+
+4. Set `immich_version: vX.Y.Z` in `defaults/main.yml` (not `-e`: the next plain deploy
+   would migrate forward again), then `task deploy:service -- --tags immich`.
+
+Step 3 was rehearsed on 2026-12-24 with the nightly dump of 23 December, in a throwaway
+container of the same database image: assets, embeddings, faces, people, OCR boxes, admins,
+88 tables and 293 indexes all matched the live database, and a planted leftover table was
+gone. The full sequence against the live stack has not been run.
 
 **After wiping the database, redeploy before anything else.** The reverse proxy's grant
 is a file that only a deploy re-derives. Bringing a wiped stack back with a reboot or a

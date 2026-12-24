@@ -48,7 +48,7 @@ it has something to report and every scanned container was current or digest-pin
 The gap is silent by construction: **a notification that never arrives is
 indistinguishable from "nothing needed updating."** And it costs the most exactly where
 the project relies on it — for the [monitor-only](../../../CONCEPTS.md) class (postgres,
-joplin, vaultwarden, grafana, immich, portainer, watchtower itself) the email *is* the
+joplin, vaultwarden, grafana, portainer, watchtower itself) the email *is* the
 update mechanism, with no auto-apply to fall back on. Broken mail silently converts the
 deliberate-update path into a no-update path.
 
