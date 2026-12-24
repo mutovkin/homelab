@@ -34,21 +34,21 @@ gpu_sharing:
 # --- ROCm (AMD stable-repo channel, #240) ---
 # ROCm >= 10 ships via stable.repo.amd.com with per-GPU-architecture packages;
 # the legacy amdgpu-install/repo.radeon.com stream ended at 7.2.4 and can never
-# deliver it. The major.minor lives in the PACKAGE NAME, so moving to 10.1 is a
+# deliver it. The major.minor lives in the PACKAGE NAME, so moving release is a
 # deliberate edit here. The reconcile in tasks/main.yml (#247) then retires
 # whatever the new pins do not name: every installed amdrocm* package outside
 # rocm_release/rocm_gfx_arch is purged, and any /opt/rocm/core-* tree that is not
 # rocm_home and that no package owns is removed. Both are keyed on durable state
 # (dpkg + the filesystem), never on a one-shot changed. Exercised on real input as
-# an arch round trip in #247; the first real release bump is still the first
-# observation of a full-release purge — see the follow-up issue linked there.
-# Point releases WITHIN 10.0.x do not arrive on their own: `state:
+# an arch round trip in #247, and on the first real release bump, 10.0 -> 10.2
+# (#378): 29 packages installed, exactly 27 purged, no core-10.0 residue left.
+# Point releases WITHIN 10.2.x do not arrive on their own: `state:
 # present` on an installed package is a no-op, and the AMD repo's
 # `Origin: AMD ROCm` is absent from unattended-upgrades' Origins-Pattern. They
 # land only under common's opt-in maintenance flag,
 # `-e apt_apply_pending_upgrades=true`. That is deliberate — nothing bumps ROCm
 # behind your back.
-rocm_release: "10.0"
+rocm_release: "10.2"
 rocm_gfx_arch: "gfx1150"  # Radeon 890M (Strix Point) — native since ROCm 7.2
 rocm_package: "amdrocm{{ rocm_release }}-{{ rocm_gfx_arch }}"
 rocm_home: "/opt/rocm/core-{{ rocm_release }}"

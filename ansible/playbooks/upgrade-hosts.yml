@@ -1,0 +1,72 @@
+---
+# Dist-upgrade the Proxmox hosts themselves, one at a time, with an opt-in reboot (#378).
+# Separate from proxmox-hosts.yml so a security update never drags unrelated role drift along.
+#   task upgrade:hosts -- --limit n5pro                  # packages only
+#   task upgrade:hosts -- --limit n5pro -e reboot=true   # packages, then reboot if pending
+# A reboot takes down every guest on the host; it is never implied.
+- name: Upgrade Proxmox hosts
+  hosts: proxmox_hosts
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Upgrade all packages (dist-upgrade)
+      ansible.builtin.apt:
+        upgrade: dist
+        update_cache: true
+
+    # Durable state, not the task's `changed`: a run that dies after the upgrade must
+    # still find the pending reboot on the next one.
+    - name: Read running kernel, newest installed kernel and running guests
+      ansible.builtin.shell: |
+        set -euo pipefail
+        uname -r
+        ls /boot/vmlinuz-*-pve | sed 's|/boot/vmlinuz-||' | sort -V | tail -1
+        { qm list | awk '$3 == "running" {print "qm:" $1}'
+          pct list | awk '$2 == "running" {print "pct:" $1}'; } | sort | paste -sd, -
+      args:
+        executable: /bin/bash
+      register: host_before
+      changed_when: false
+      check_mode: false
+
+    - name: Report whether a reboot is pending
+      ansible.builtin.debug:
+        msg: >-
+          running {{ host_before.stdout_lines[0] }}, newest installed
+          {{ host_before.stdout_lines[1] }}, running guests {{ host_before.stdout_lines[2] }}
+
+    - name: Reboot into the newest kernel
+      when:
+        - reboot | default(false) | bool
+        - host_before.stdout_lines[0] != host_before.stdout_lines[1]
+        - not ansible_check_mode
+      block:
+        - name: Check the new kernel and its initrd reached the boot partition
+          ansible.builtin.command: proxmox-boot-tool status
+          register: host_esp
+          changed_when: false
+          failed_when: host_esp.rc != 0 or host_before.stdout_lines[1] not in host_esp.stdout
+
+        - name: Reboot the host
+          ansible.builtin.reboot:
+            reboot_timeout: 1200
+
+        - name: Confirm the host runs the new kernel
+          ansible.builtin.command: uname -r
+          register: host_after
+          changed_when: false
+          failed_when: host_after.stdout != host_before.stdout_lines[1]
+
+        - name: Wait for every guest that was running to be running again
+          ansible.builtin.shell: |
+            set -euo pipefail
+            { qm list | awk '$3 == "running" {print "qm:" $1}'
+              pct list | awk '$2 == "running" {print "pct:" $1}'; } | sort | paste -sd, -
+          args:
+            executable: /bin/bash
+          register: host_guests
+          changed_when: false
+          until: host_before.stdout_lines[2].split(',') | difference(host_guests.stdout.split(',')) | length == 0
+          retries: 60
+          delay: 10

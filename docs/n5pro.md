@@ -184,9 +184,9 @@ ROCm userspace libraries are installed inside the LXC container only.
 │  │  CT 201 (n5pro-docker) — Ubuntu 24.04          │   │
 │  │  Managed by: docker_host role (gpu_sharing)    │   │
 │  │                                                │   │
-│  │  apt install amdrocm10.0-gfx1150 (userspace)   │   │
+│  │  apt install amdrocm10.2-gfx1150 (userspace)   │   │
 │  │    from stable.repo.amd.com → /opt/rocm/core-  │   │
-│  │    10.0                                        │   │
+│  │    10.2                                        │   │
 │  │                                                │   │
 │  │  Docker containers:                            │   │
 │  │    --device /dev/dri --device /dev/kfd         │   │
@@ -201,12 +201,12 @@ ROCm userspace libraries are installed inside the LXC container only.
 | --------------------- | ------------------------------------------------ | -------------------------------------------------------------- |
 | **Proxmox host**      | `pve-firmware` + udev rules                      | `proxmox_host` role (`gpu_sharing.enabled`)                    |
 | **LXC config**        | `/dev/dri` + `/dev/kfd` bind-mount, cgroup allow | `proxmox_guests` role (`gpu_sharing: true` on LXC)             |
-| **Inside LXC**        | `apt install amdrocm10.0-gfx1150` (AMD stable repo) | `docker_host` role (`gpu_sharing.enabled`)                 |
+| **Inside LXC**        | `apt install amdrocm10.2-gfx1150` (AMD stable repo) | `docker_host` role (`gpu_sharing.enabled`)                 |
 | **Docker containers** | `--device /dev/dri --device /dev/kfd`            | Per-service compose files                                      |
 
 ### ROCm Channel and Version Pinning
 
-ROCm 10.0 is installed from **AMD's stable apt repository**, not the legacy
+ROCm 10.2 is installed from **AMD's stable apt repository**, not the legacy
 `amdgpu-install`/`repo.radeon.com` stream. That stream ended at 7.2.4 and can never
 deliver ROCm ≥ 10. History: CT 201 ran 7.2.2 from the legacy channel until #240
 migrated it one-way.
@@ -218,7 +218,7 @@ metapackage per `gfx` target — so `gpu_sharing` is now just `{enabled: true}` 
 Pins live in `ansible/roles/docker_host/defaults/main.yml`:
 
 ```yaml
-rocm_release: "10.0"
+rocm_release: "10.2"
 rocm_gfx_arch: "gfx1150"   # Radeon 890M (Strix Point) — native since ROCm 7.2
 rocm_package: "amdrocm{{ rocm_release }}-{{ rocm_gfx_arch }}"
 rocm_home: "/opt/rocm/core-{{ rocm_release }}"
@@ -226,7 +226,7 @@ rocm_apt_key_url:  "https://stable.repo.amd.com/rocm/gpg/packages.gpg"
 rocm_apt_repo_url: "https://stable.repo.amd.com/rocm/core/packages/ubuntu2404/"
 ```
 
-**The major.minor lives in the package NAME.** Moving to 10.1 means editing
+**The major.minor lives in the package NAME.** Moving to another release means editing
 `rocm_release` — a deliberate change that also renames the installed package. The role
 reconciles the rest ([#247](https://github.com/mutovkin/homelab/issues/247)): it installs
 the newly pinned package FIRST, then purges every installed `amdrocm*` package outside
@@ -247,7 +247,7 @@ role's own keep-rule, so it catches a wrong-architecture survivor as well as a w
 release, and `grep -v '^.n'` drops the not-installed `un`/`pn` entries the role ignores):
 
 ```bash
-REL=10.1; ARCH=gfx1150
+REL=10.2; ARCH=gfx1150
 dpkg-query -W -f='${db:Status-Abbrev}|${Package}\n' 'amdrocm*' | grep -v '^.n' |
   grep -Ev "\|amdrocm(-[a-z0-9-]+)?${REL//./\\.}(-${ARCH})?\$"      # -> empty
 
@@ -256,7 +256,7 @@ dpkg-query -W -f='${db:Status-Abbrev}|${Package}\n' 'amdrocm*' | grep -v '^.n' |
 find /opt/rocm -maxdepth 1 -type d -name 'core-*'
 ```
 
-Point releases *within* 10.0.x (e.g. 10.0.0-4 → 10.0.1-x) do **not** arrive on their
+Point releases *within* 10.2.x (e.g. 10.2.0-2 → 10.2.1-x) do **not** arrive on their
 own — `apt state: present` on an installed package is a no-op and the AMD repo's
 `Origin: AMD ROCm` is absent from unattended-upgrades' `Origins-Pattern`. They land
 only under `common`'s opt-in maintenance flag:
@@ -267,15 +267,15 @@ task infra:guests -- --limit n5pro_docker -e apt_apply_pending_upgrades=true
 
 So nothing bumps ROCm behind your back.
 
-**Layout.** ROCm 10 installs to `/opt/rocm/core-10.0/` — `/opt/rocm` is a real
+**Layout.** ROCm 10 installs to `/opt/rocm/core-10.2/` — `/opt/rocm` is a real
 directory now, not the update-alternatives symlink the 7.x packages used, and the apt
 packages create **no** `/opt/rocm/bin` compatibility link. So `/etc/profile.d/rocm.sh`
 exports `ROCM_PATH`/`HIP_PATH`/`PATH`/`LD_LIBRARY_PATH` against the versioned root, and
 anything invoking a ROCm binary non-interactively must use the full path:
 
 ```bash
-/opt/rocm/core-10.0/bin/rocminfo | grep gfx                             # -> gfx1150
-dpkg-query -W -f='${db:Status-Abbrev}|${Version}' amdrocm10.0-gfx1150   # -> ii |10.0.0-4
+/opt/rocm/core-10.2/bin/rocminfo | grep gfx                             # -> gfx1150
+dpkg-query -W -f='${db:Status-Abbrev}|${Version}' amdrocm10.2-gfx1150   # -> ii |10.2.0-2
 ```
 
 Ask dpkg for the **state**, not just the version: `dpkg-query -W` exits 0 and prints a
