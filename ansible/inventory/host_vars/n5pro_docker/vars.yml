@@ -55,7 +55,7 @@ services:
   # ML auto-update within `v4` by operator choice (#380); database and valkey are pinned.
   - immich
   # Slideshow server for the photo frames (#384). Joins Immich's network, so it must
-  # come AFTER immich; proxied as frame.<domain>.
+  # come AFTER immich; proxied as immichframe.<domain>.
   - immichframe
 # services:
 #   - postgresql

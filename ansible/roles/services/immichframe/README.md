@@ -3,7 +3,7 @@
 Slideshow server for [Immich](../immich/) (#384). The ImmichFrame app on the photo
 frames, and any browser, loads its pictures from here; this server reads them from
 Immich with a read-only API key. Runs on n5pro_docker (CT 201) beside Immich and is
-proxied as `frame.<domain>`.
+proxied as `immichframe.<domain>`.
 
 ## What is managed where
 
@@ -12,7 +12,7 @@ proxied as `frame.<domain>`.
 | Container, port, firewall | this role | yes |
 | `Settings.yml` (what the frames show, clock, interval) | `immichframe_general` / `immichframe_accounts` in host_vars | yes |
 | Immich API key, frame secret | `vault_immichframe_api_key`, `vault_immichframe_auth_secret` | vaulted |
-| Proxy host for `frame.<domain>` | NPM's database on eq12_docker | **No.** Created by hand |
+| Proxy host for `immichframe.<domain>` | NPM's database on eq12_docker | **No.** Created by hand |
 | The key itself in Immich | Immich, Account Settings → API Keys | **No.** Created by hand |
 
 ## File mode, on purpose
@@ -80,7 +80,7 @@ stacks, so a rated RAW file and its rated export can both appear.
 
 ## Proxy host (manual)
 
-In NPM: domain `frame.<domain>`, forward `http` to the Docker host on port 8087, the
+In NPM: domain `immichframe.<domain>`, forward `http` to the Docker host on port 8087, the
 wildcard certificate, Force SSL, Websockets on.
 
 ## What the deploy proves
