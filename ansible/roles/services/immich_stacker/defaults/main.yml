@@ -14,9 +14,11 @@ immich_stacker_digest: sha256:28b2753dcd366d2091e8fad5717a3326816b6a1359cdaae8b7
 immich_stacker_apply: false
 
 # The image runs as 1000:1000. The photo archive is owned by another uid and closed to
-# others, so the container gets the archive's GROUP as a supplementary group: it can
-# read, and could not write even without the read-only mount. Set in host_vars; the role
-# proves a read before the service starts.
+# others, so the container gets the archive's GROUP as a supplementary group. Where the
+# archive holds owner-only files, set uid and gid to the archive's owner instead (the
+# n5pro_docker host_vars do); the read-only mount is then the only thing between the
+# service and a write. Either way the role proves read access to every file, and the
+# mount's own `ro`, before the service starts.
 immich_stacker_uid: 1000
 immich_stacker_gid: 1000
 immich_stacker_photos_gid: "{{ undef(hint='immich_stacker_photos_gid: the gid that may read the photo archive') }}"

@@ -6,7 +6,8 @@ files of one shot (RAW, DxO DNG, exports, brackets) into Immich stacks, plus thr
 albums. It talks to Immich over the API and reads the archive read-only. Upstream guide:
 `docs/service.md` in that repository, at the pinned version.
 
-**Status: NOT deployed. Check mode only; no guard below has been seen to fail.**
+**Status: deployed on n5pro_docker since 2026-12-25, dry (plans only).** Which guards
+have been seen to fail is listed under "What the deploy proves".
 
 ## What runs
 
@@ -30,9 +31,11 @@ owner has read a plan, and only with the journals backed up (below).
 - Runs as 1000:1000 by default with the archive's group (`immich_stacker_photos_gid`)
   added. On n5pro_docker it runs as the archive's owner (3000:3000) instead, because
   thousands of files there are owner-only and the group cannot open them. Nothing but
-  the read-only NFS mount then stops a write, so the role proves both things with a
-  throwaway container before every start: every file and folder is readable, and a
-  write fails with "Read-only file system".
+  the read-only NFS mount then stops a write, so the role proves three things with a
+  throwaway container before every start: every file and folder is readable, the
+  volume is an NFS mount that is read-only in its own options (the probe's `:ro` bind
+  would refuse a write by itself, so the refusal alone proves nothing about the
+  volume), and a write fails with "Read-only file system".
 - The archive is Immich's own read-only NFS volume (`immich_immich_photos`), mounted at
   the same path Immich uses.
 - The Immich API key and the database password are 0400 files, never environment
@@ -41,7 +44,7 @@ owner has read a plan, and only with the journals backed up (below).
 
 ## Journals
 
-`{{ immich_stacker_journal_dir }}` (local disk; the tool uses file locks) records which
+`<data_mount>/immich_stacker/state/.local/state/immich-stack` (local disk; the tool uses file locks) records which
 stacks the tool made and which the owner took apart. Without it the service would plan
 to remake dissolved stacks, so the role refuses to start on an empty folder.
 
@@ -61,19 +64,45 @@ whose photos have no metadata yet, so an early plan is incomplete.
 
 ## What the deploy proves
 
-After 45 seconds: the container is running with no restarts, has logged at least one
-line and no `run failed`. That catches a wrong key, URL, database or mount. It does NOT
+| Check | Seen failing |
+| ----- | ------------ |
+| every file and folder in the archive is readable by the service user | yes, 2026-12-25: as 1000 + group 3000, `unreadable=7408`, `changed=0` |
+| the archive volume exists (a missing one would be created empty by the probe) | yes, 2026-12-25: a made-up volume name, `changed=0`, no volume created |
+| the archive volume is NFS and read-only in its own mount options | yes, 2026-12-25: aimed at Immich's read-write data volume, `mount=nfs4 … rw,…`, `changed=0` |
+| a write into the archive fails with "Read-only file system" | no |
+| the image's healthcheck says healthy, this container logged `service started`, no `run failed` in the last 10 minutes | no |
+| a seed folder holds journals and all of them reached the host | yes, 2026-12-25: an empty folder, `changed=0` (the missing-file clause: no) |
+| the boot heal unit ran without error | no |
+| undo: the journal exists, the one-shot exits 0 | no, never exercised |
+
+That catches a wrong database or mount. A wrong Immich key or URL shows only when the
+first scan ends, because the service scans before it first calls Immich. It does NOT
 prove a plan: read the log for `dry run finished`, `nothing to do` or `changes applied`.
+
+## Boot order and secrets
+
+- `immich-stacker-heal.service` runs `docker compose up -d` at boot, after
+  `immich-nfs-heal.service` has waited for the NFS exports. Without it a CT that boots
+  before TrueNAS leaves the service down, because the archive volume is mounted when
+  the container starts. It skips a stack whose last deploy was a one-shot `undo`. The
+  deploy runs the unit once; a real cold boot has not been tested.
+- A new API key in the vault restarts the service on the next deploy (the key file is
+  read once at startup). Never seen firing.
+- A new database password does NOT reach postgres: it applies the password only when
+  its data folder is first made. The cache is rebuildable, so to rotate: stop the
+  stack, delete `pgdata`, deploy, and accept one full rescan.
 
 ## Undo
 
 `-e immich_stacker_undo_journal=<file>` replaces the service with a one-shot `undo` of
-that journal (newest first, one deploy each). The next plain deploy starts `serve`
+that journal (newest first, one deploy each). The deploy checks the journal exists,
+waits for the one-shot and requires exit code 0. The next plain deploy starts `serve`
 again, with whatever `immich_stacker_apply` says. Never exercised here.
 
 ## Updates
 
-Pinned by version and digest, no watchtower labels, so no notifications. Before a bump:
+The service is pinned by version and digest and carries no watchtower labels, so no
+notifications for it; its `postgres:18` is `enable` + `monitor-only`. Before a bump:
 read the release notes, set `immich_stacker_apply: false`, deploy, read the plan.
 
 | Date | Landed version | Note |
