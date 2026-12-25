@@ -155,7 +155,7 @@ immich_firewall:
     - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
 
 # ImmichFrame's published port (roles/services/immichframe, #384). One list: there is
-# nothing to claim, and every API route requires the frame's AuthenticationSecret. The
+# nothing to claim, and the picture routes require the frame's AuthenticationSecret. The
 # frames themselves connect through the reverse proxy, never to this port.
 immichframe_firewall:
   always:

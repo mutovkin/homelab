@@ -46,11 +46,21 @@ variable, so it does not appear in `docker inspect`.
 - The stack joins `immich_network` as an external network and calls
   `http://immich-server:2283`. It has no network of its own (the n5pro subnet pins are
   full) and needs Immich deployed first; the role asserts the order in `services`.
+- Accepted cost of sharing that network: this container, which the reverse proxy
+  exposes, can also open connections to `immich-postgres`, `immich-redis` (no
+  password) and `immich-machine-learning`, not just `immich-server`. A network holding
+  only `immich-server` and `immichframe` would close that; it needs a free subnet and a
+  recreate of `immich-server`.
 - Port `immichframe_port` (8087) is restricted by `nft_scoped_fw` to
   `immichframe_firewall.always`: the reverse proxy and the operator subnet.
-- Every API route requires the `AuthenticationSecret`. In the app, enter it as the
-  authorization secret; in a browser, open `https://frame.<domain>/?authsecret=<secret>`
-  once. Read the value with `task vault:view -- inventory/host_vars/n5pro_docker/vault.yml`.
+- The picture, calendar and weather routes require the `AuthenticationSecret`
+  (`[Authorize]` on those controllers at v1.0.41.0). Display settings (`/api/Config`),
+  the version and `/api/Admin/Status` answer without it; none returns a key or secret.
+- Enter the secret in the app's authorization-secret field, or in the field the web
+  page shows when it gets a 401. `?authsecret=<secret>` in the URL also works but leaves
+  the secret in browser history and in the proxy's access log; rotate it if those leak.
+  Read the value from `ansible/` with
+  `ansible-vault view inventory/host_vars/n5pro_docker/vault.yml`.
 - `?client=<name>` gives a frame a name, which the server remembers for that client.
 
 ## What the frames show
@@ -75,10 +85,19 @@ wildcard certificate, Force SSL, Websockets on.
 
 ## What the deploy proves
 
-After the container answers, the role asks the frame for its asset list with the secret
-and asserts HTTP 200, at least one asset, and a version of 1.0.41.0 or newer (the first
-that works with Immich v4). A wrong key, a key without permissions, or filters that match
-nothing fail the deploy; "container is up" alone would not notice any of them.
+After the container answers, a probe on the host (reading the secret and key from the
+deployed files) checks, and the role asserts:
+
+| Check | Catches | Seen failing |
+| ----- | ------- | ------------ |
+| Asset list without the secret is 401 | no secret loaded: ImmichFrame then turns auth off | No. Argued from upstream's handler |
+| Asset list with the secret is 200 and non-empty | wrong API key, missing list permissions, nothing matches | Yes: bogus key gives 500 |
+| One picture fetched through the frame | key without `asset.view` | No |
+| Every declared album and person UUID exists in Immich, albums non-empty | a dead entry hiding behind a live one | Yes: unknown album UUID |
+| Version is 1.0.41.0 or newer | a release that cannot talk to Immich v4 | No |
+
+Not covered: `Tags` entries (matched by name inside the frame) and whether an entry
+narrowed by `Rating` still matches anything.
 
 ## Updates
 

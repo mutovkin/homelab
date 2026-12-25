@@ -13,14 +13,17 @@
       - services.index('immich') < services.index('immichframe')
       - immichframe_firewall.always | default([]) | length > 0
       - immichframe_general is mapping
-      - "'AuthenticationSecret' not in immichframe_general"
+      - "'authenticationsecret' not in (immichframe_general | list | map('lower'))"
       - immichframe_accounts is sequence
       - immichframe_accounts is not string
       - immichframe_accounts is not mapping
       - immichframe_accounts | length > 0
       - immichframe_accounts | reject('mapping') | list | length == 0
-      - immichframe_accounts | select('mapping') | map('list') | flatten | intersect(['ImmichServerUrl', 'ApiKey', 'ApiKeyFile']) | length == 0
-      - immichframe_config_dir is match('^/[A-Za-z0-9_./-]+$')
+      # Case-folded: a differently-cased ApiKey must not put a plaintext key in host_vars.
+      - immichframe_accounts | select('mapping') | map('list') | flatten | map('lower') | intersect(['immichserverurl', 'apikey', 'apikeyfile']) | length == 0
+      # Emptied-by-replace rather than a '$' anchor, which also matches before a trailing newline.
+      - immichframe_config_dir is match('/')
+      - immichframe_config_dir | regex_replace('[A-Za-z0-9_./-]', '') | length == 0
     fail_msg: >-
       ImmichFrame config invalid: 'immich' must be in this host's services list BEFORE
       'immichframe'; immichframe_firewall.always must list at least one source in
@@ -33,14 +36,15 @@
   ansible.builtin.assert:
     that:
       - vault_immichframe_api_key | default('') | string | length >= 20
-      - vault_immichframe_api_key | default('') | string is match('^[A-Za-z0-9_-]+$')
+      - vault_immichframe_api_key | default('') | string | regex_replace('[A-Za-z0-9_-]', '') | length == 0
       # The secret travels in a URL (?authsecret=) and is typed into the app.
       - vault_immichframe_auth_secret | default('') | string | length >= 24
-      - vault_immichframe_auth_secret | default('') | string is match('^[A-Za-z0-9_-]+$')
+      - vault_immichframe_auth_secret | default('') | string | regex_replace('[A-Za-z0-9_-]', '') | length == 0
     fail_msg: >-
       vault_immichframe_api_key (an Immich API key with the permissions listed in the
       role README) and vault_immichframe_auth_secret (24+ characters) must be set in
-      host_vars vault.yml, using only letters, digits, '-' and '_'.
+      host_vars vault.yml, using only letters, digits, '-' and '_' (no trailing
+      newline: write them as plain scalars, not block scalars).
     quiet: true
 
 # --- Firewall, before the port is ever published ---
@@ -88,7 +92,11 @@
 - name: Restart ImmichFrame when its config is newer than the running container
   ansible.builtin.shell: |
     set -eu
-    started=$(date -d "$(docker inspect --format '{{ '{{.State.StartedAt}}' }}' immichframe)" +%s)
+    # Own assignment: nested in the date call a failed inspect is swallowed, and GNU
+    # `date -d ""` answers midnight with exit 0.
+    started_at=$(docker inspect --format '{{ '{{.State.StartedAt}}' }}' immichframe)
+    [ -n "$started_at" ]
+    started=$(date -d "$started_at" +%s)
     for f in Settings.yml api.key; do
       if [ "$(stat -c %Y "{{ immichframe_config_dir }}/$f")" -ge "$started" ]; then
         docker restart immichframe >/dev/null
@@ -117,55 +125,107 @@
   when: not ansible_check_mode
 
 # "The container answers" says nothing about Immich: with a wrong key or URL the frame
-# starts, logs a warning and shows nothing. Ask it for its asset list, which it can only
-# build by calling Immich with the key. The secret reaches curl through the environment,
-# never through argv or the registered result.
-- name: Ask ImmichFrame for its asset list
-  ansible.builtin.shell: |
-    set -eu
-    curl -sS -m 60 -o /tmp/immichframe-assets.json -w '%{http_code}' \
-      -H "Authorization: Bearer $IMMICHFRAME_SECRET" \
-      "http://localhost:{{ immichframe_port }}/api/Asset?clientIdentifier=ansible-probe"
-    echo
-    python3 - 2>/dev/null <<'PY' || echo not-json
-    import json
-    d = json.load(open("/tmp/immichframe-assets.json"))
-    print(len(d) if isinstance(d, list) else "not-a-list")
-    PY
-    rm -f /tmp/immichframe-assets.json
-  args:
-    executable: /bin/sh
-  environment:
-    IMMICHFRAME_SECRET: "{{ vault_immichframe_auth_secret }}"
-  register: immichframe_assets
-  until: immichframe_assets is succeeded and (immichframe_assets.stdout_lines | default(['']))[0] == '200'
+# starts, logs a warning and shows nothing. The probe below runs on the host and reports
+# five things as one JSON line:
+#   anon   status of the asset list WITHOUT the secret (must be 401: with no secret
+#          loaded ImmichFrame turns authentication off and answers 200)
+#   auth   status with the secret, and `count`, the size of the list it returns
+#   image  status, content type and size of one picture fetched through the frame
+#          (listing needs asset.read, the picture needs asset.view)
+#   dead   declared album / person UUIDs that Immich does not know, or empty albums.
+#          The list is a union over all entries, so one dead entry hides behind a live
+#          one unless each UUID is asked for by itself.
+# It reads the secret and the key from the files the role just deployed, so neither
+# enters module args, argv, the environment or the registered result.
+- name: Probe ImmichFrame end to end
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "-"
+      - "http://localhost:{{ immichframe_port }}"
+      - "{{ immichframe_config_dir }}"
+      - "http://localhost:{{ immich_port | default(2283) }}"
+      - "{{ immichframe_declared | to_json }}"
+    stdin: |
+      import json, re, sys, urllib.error, urllib.request
+      frame, config_dir, immich, declared = sys.argv[1], sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+
+      def get(url, headers=None):
+          request = urllib.request.Request(url, headers=headers or {})
+          try:
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  return response.status, response.headers.get("Content-Type", ""), response.read()
+          except urllib.error.HTTPError as error:
+              return error.code, "", b""
+
+      settings = open(config_dir + "/Settings.yml").read()
+      secret = re.search(r"^\s*AuthenticationSecret:\s*(\S+)", settings, re.M).group(1).strip("'\"")
+      bearer = {"Authorization": "Bearer " + secret}
+      assets_url = frame + "/api/Asset?clientIdentifier=ansible-probe"
+      out = {"anon": get(assets_url)[0], "count": 0, "image": 0, "image_type": "", "image_bytes": 0, "dead": []}
+      out["auth"], _, body = get(assets_url, bearer)
+      if out["auth"] == 200:
+          assets = json.loads(body)
+          out["count"] = len(assets)
+          if assets:
+              out["image"], out["image_type"], image = get(
+                  "%s/api/Asset/%s/Image?clientIdentifier=ansible-probe" % (frame, assets[0]["id"]), bearer)
+              out["image_bytes"] = len(image)
+      key = {"x-api-key": open(config_dir + "/api.key").read().strip()}
+      for kind, path in (("Albums", "albums"), ("People", "people")):
+          for uuid in declared.get(kind, []):
+              status, _, body = get("%s/api/%s/%s" % (immich, path, uuid), key)
+              if status != 200 or (kind == "Albums" and not json.loads(body).get("assetCount")):
+                  out["dead"].append("%s %s (HTTP %s)" % (kind, uuid, status))
+      print(json.dumps(out))
+  vars:
+    immichframe_declared:
+      Albums: "{{ immichframe_accounts | selectattr('Albums', 'defined') | map(attribute='Albums') | flatten | unique }}"
+      People: "{{ immichframe_accounts | selectattr('People', 'defined') | map(attribute='People') | flatten | unique }}"
+  register: immichframe_probe
+  # A just-restarted frame may answer before its first search returns: retry until the
+  # list is non-empty. Everything else is judged once, by the assert.
+  until: >-
+    immichframe_probe is succeeded
+    and (immichframe_probe.stdout | from_json).auth == 200
+    and (immichframe_probe.stdout | from_json).count > 0
   retries: 5
   delay: 6
   changed_when: false
   ignore_errors: true
   when: not ansible_check_mode
 
-- name: Assert ImmichFrame serves assets from Immich and runs a v4-capable release
+- name: Assert ImmichFrame is locked, shows pictures from every declared source, and runs a v4-capable release
   ansible.builtin.assert:
     that:
-      - immichframe_assets is not failed
-      - immichframe_assets.stdout_lines | length == 2
-      - immichframe_assets.stdout_lines[0] == '200'
-      - immichframe_assets.stdout_lines[1] is match('^[0-9]+$')
-      - immichframe_assets.stdout_lines[1] | int > 0
+      - immichframe_probe.rc | default(1) == 0
+      - immichframe_result.anon == 401
+      - immichframe_result.auth == 200
+      - immichframe_result.count > 0
+      - immichframe_result.image == 200
+      - immichframe_result.image_type is match('image/')
+      - immichframe_result.image_bytes > 0
+      - immichframe_result.dead | length == 0
       - immichframe_landed_version is version('1.0.41.0', '>=')
     fail_msg: >-
-      ImmichFrame is up but not usable: asset request returned HTTP
-      {{ (immichframe_assets.stdout_lines | default(['?']))[0] }} with
-      {{ (immichframe_assets.stdout_lines | default(['?', '?']))[1] | default('?') }}
-      asset(s), running version {{ immichframe_landed_version }}. 401 means the
-      AuthenticationSecret did not load; 0 assets or a 5xx means the frame cannot read
-      Immich (API key, its permissions, or the filters in immichframe_accounts match
-      nothing); a version below 1.0.41.0 cannot talk to Immich v4.
-      Check `docker logs immichframe`.
+      ImmichFrame {{ immichframe_landed_version }} is up but not usable. Probe:
+      {{ immichframe_result | to_json }}. {{ immichframe_probe_error }}
+      anon must be 401: 200 means no AuthenticationSecret is loaded and the frame is
+      open. auth 401 means the running secret differs from the vaulted one; auth 5xx
+      or count 0 means the frame cannot read Immich (API key, its permissions, or no
+      entry in immichframe_accounts matches anything). image other than 200 means
+      the key lacks asset.view. dead lists album or person UUIDs from
+      immichframe_accounts that Immich does not have, or albums with no assets. A
+      version below 1.0.41.0 cannot talk to Immich v4. See `docker logs immichframe`.
     success_msg: >-
-      ImmichFrame {{ immichframe_landed_version }} serves
-      {{ (immichframe_assets.stdout_lines | default(['', '?']))[1] | default('?') }} asset(s) from Immich.
+      ImmichFrame {{ immichframe_landed_version }}: locked without the secret (401),
+      {{ immichframe_result.count }} asset(s) listed, one picture fetched
+      ({{ immichframe_result.image_bytes }} bytes), every declared album and person found.
   vars:
+    immichframe_probe_error: >-
+      {{ '' if immichframe_probe.rc | default(1) == 0
+         else 'The probe itself failed: ' ~ (immichframe_probe.stderr | default('') | trim | split('\n') | last) }}
+    immichframe_empty: {anon: 0, auth: 0, count: 0, image: 0, image_type: '', image_bytes: 0, dead: []}
+    immichframe_result: "{{ (immichframe_probe.stdout | from_json) if (immichframe_probe.stdout | default('') | trim).startswith('{') else immichframe_empty }}"
     immichframe_landed_version: "{{ immichframe_version.content | default('0') | regex_search('[0-9]+(\\.[0-9]+)+') | default('0', true) }}"
   when: not ansible_check_mode
