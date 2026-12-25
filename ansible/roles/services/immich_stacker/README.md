@@ -90,13 +90,16 @@ prove a plan: read the log for `dry run finished`, `nothing to do` or `changes a
   read once at startup). Never seen firing.
 - A new database password does NOT reach postgres: it applies the password only when
   its data folder is first made. The cache is rebuildable, so to rotate: stop the
-  stack, delete `pgdata`, deploy, and accept one full rescan.
+  stack, delete `pgdata`, deploy, and accept one full rescan. Nothing in the role
+  enforces this: a changed password with the old `pgdata` deploys green and breaks at
+  the service's next restart.
 
 ## Undo
 
 `-e immich_stacker_undo_journal=<file>` replaces the service with a one-shot `undo` of
 that journal (newest first, one deploy each). The deploy checks the journal exists,
-waits for the one-shot and requires exit code 0. The next plain deploy starts `serve`
+waits for the one-shot and requires exit code 0. Repeating the same undo deploy runs
+the undo again. The next plain deploy starts `serve`
 again, with whatever `immich_stacker_apply` says. Never exercised here.
 
 ## Updates

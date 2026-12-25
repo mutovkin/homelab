@@ -86,7 +86,7 @@
         f=$(find {{ immich_stacker_photos_path }} -type f -print -quit);
         head -c 16 "$f" > /dev/null;
         frc=0;
-        find {{ immich_stacker_photos_path }} ! -readable > /tmp/unreadable || frc=$?;
+        find {{ immich_stacker_photos_path }} ! -type l ! -readable > /tmp/unreadable || frc=$?;
         u=$(wc -l < /tmp/unreadable);
         if w=$(touch {{ immich_stacker_photos_path }}/.immich-stacker-write-test 2>&1);
         then echo WRITABLE; rm -f {{ immich_stacker_photos_path }}/.immich-stacker-write-test;
@@ -256,6 +256,7 @@
     src: immich-stacker-heal.sh.j2
     dest: /usr/local/bin/immich-stacker-heal.sh
     mode: "0755"
+  register: immich_stacker_heal_script
 
 - name: Install the immich-stacker boot heal unit
   ansible.builtin.template:
@@ -278,12 +279,14 @@
   vars:
     svc: immich_stacker
 
-# Running the unit once is its test: on a converged stack `up -d` changes nothing, and
-# a broken script leaves the unit failed. RemainAfterExit keeps it active until reboot.
-- name: Run the boot heal unit once
+# Running the unit is its test: on a converged stack `up -d` changes nothing, and a
+# broken script leaves the unit failed. RemainAfterExit keeps it active until reboot, so
+# `started` alone would never run an edited script before the next cold boot: a changed
+# script or unit is run again now. Safe in undo mode, the script skips a one-shot.
+- name: Run the boot heal unit
   ansible.builtin.systemd_service:
     name: immich-stacker-heal.service
-    state: started
+    state: "{{ 'restarted' if (immich_stacker_heal_script is changed or immich_stacker_heal_unit is changed) else 'started' }}"
   when: not ansible_check_mode
 
 # The API key is a bind-mounted file read once at startup, and compose ignores a change
@@ -312,6 +315,8 @@
 # The first run reads every photo and takes hours, so a deploy cannot wait for a plan.
 # It asks the image's own healthcheck, then the log: this container logged its start,
 # and no run failed in the last 10 minutes. A wrong database fails a run within seconds.
+# The count is one sample, taken when healthy is first seen; a slower failure is left to
+# the healthcheck, which turns unhealthy after three failed runs in a row.
 # A wrong Immich key or URL does NOT show here on a first deploy: the service scans the
 # archive before it first calls Immich. An idle service logs one line an hour, so "some
 # recent log line" would fail most deploys of a healthy service.
@@ -323,7 +328,11 @@
     docker inspect --format '{{ '{{.State.Status}} {{.State.Health.Status}}' }}' immich-stacker
     since_start=$(docker logs --since "$started_at" immich-stacker 2>&1)
     printf '%s\n' "$since_start" | grep -c '"msg":"service started"' || true
-    recent=$(docker logs --since 10m immich-stacker 2>&1)
+    # Not before this start: a restart keeps the log, and the failures that led to a
+    # key rotation would fail the deploy that fixed them.
+    start_s=$(date -d "$started_at" +%s)
+    floor_s=$(( $(date +%s) - 600 ))
+    recent=$(docker logs --since "$(( start_s > floor_s ? start_s + 1 : floor_s ))" immich-stacker 2>&1)
     printf '%s\n' "$recent" | grep -c '"msg":"run failed"' || true
   args:
     executable: /bin/bash
