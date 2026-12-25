@@ -162,6 +162,14 @@ immichframe_firewall:
     - 192.168.48.0/24 # operator workstation subnet
     - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
 
+# What the frames show (#384): every photo with a star rating, plus the "Edited" album
+# whether rated or not. Two entries because inside one entry a rating NARROWS the album
+# instead of adding to it. Counts on 2026-12-24: 5038 rated, 802 in Edited, 320 in both.
+immichframe_accounts:
+  - Rating: 1
+  - Albums:
+      - 9b230a7f-f141-403a-9b41-cd67fbf084e9 # album "Edited"
+
 # --- mcl_lms_hook (#262) ------------------------------------------------------
 # Workbench CTs allowed to stop/start/status the `lms` container through the
 # forced-command user `mcl-hook` (roles/mcl_lms_hook). Rescan is NOT part of the

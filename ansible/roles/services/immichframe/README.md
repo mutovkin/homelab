@@ -10,7 +10,7 @@ proxied as `frame.<domain>`.
 | Piece | Where | In the repo |
 | ----- | ----- | ----------- |
 | Container, port, firewall | this role | yes |
-| `Settings.yml` (what the frames show, clock, interval) | `immichframe_general` / `immichframe_account` in host_vars | yes |
+| `Settings.yml` (what the frames show, clock, interval) | `immichframe_general` / `immichframe_accounts` in host_vars | yes |
 | Immich API key, frame secret | `vault_immichframe_api_key`, `vault_immichframe_auth_secret` | vaulted |
 | Proxy host for `frame.<domain>` | NPM's database on eq12_docker | **No.** Created by hand |
 | The key itself in Immich | Immich, Account Settings → API Keys | **No.** Created by hand |
@@ -53,6 +53,21 @@ variable, so it does not appear in `docker inspect`.
   once. Read the value with `task vault:view -- inventory/host_vars/n5pro_docker/vault.yml`.
 - `?client=<name>` gives a frame a name, which the server remembers for that client.
 
+## What the frames show
+
+`immichframe_accounts` is a list. Every entry becomes one ImmichFrame account on the
+same Immich user and key, and the frame draws from all of them. The rules below were
+read from `ImmichFrame.Core/Helpers/SearchFilters.cs` at v1.0.41.0, not from the docs:
+
+- Inside one entry, `Albums`, `People`, `Tags` and `ShowFavorites` are OR-ed.
+- `Rating` is a minimum (1 to 5) and NARROWS the entry, as do the date bounds and
+  `ExcludedAlbums`. An entry with only `Rating` searches the whole library.
+- So "album A, or anything rated" is two entries, and "album A, rated only" is one.
+
+`Albums` and `People` take Immich UUIDs (the last part of the album's URL). A photo
+matched by two entries is simply drawn more often. The frame searches assets, not
+stacks, so a rated RAW file and its rated export can both appear.
+
 ## Proxy host (manual)
 
 In NPM: domain `frame.<domain>`, forward `http` to the Docker host on port 8087, the
@@ -74,3 +89,4 @@ this role; the asset check above then says whether the new pair works.
 
 | Date | Landed version | Note |
 | ---- | -------------- | ---- |
+| 2026-12-24 | 1.0.41.0 (`sha256:207b342bdc76`) | First deploy (#384), against Immich v4.0.1 |

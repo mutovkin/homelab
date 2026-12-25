@@ -13,16 +13,20 @@
       - services.index('immich') < services.index('immichframe')
       - immichframe_firewall.always | default([]) | length > 0
       - immichframe_general is mapping
-      - immichframe_account is mapping
       - "'AuthenticationSecret' not in immichframe_general"
-      - immichframe_account.keys() | intersect(['ImmichServerUrl', 'ApiKey', 'ApiKeyFile']) | length == 0
+      - immichframe_accounts is sequence
+      - immichframe_accounts is not string
+      - immichframe_accounts is not mapping
+      - immichframe_accounts | length > 0
+      - immichframe_accounts | reject('mapping') | list | length == 0
+      - immichframe_accounts | select('mapping') | map('list') | flatten | intersect(['ImmichServerUrl', 'ApiKey', 'ApiKeyFile']) | length == 0
       - immichframe_config_dir is match('^/[A-Za-z0-9_./-]+$')
     fail_msg: >-
       ImmichFrame config invalid: 'immich' must be in this host's services list BEFORE
       'immichframe'; immichframe_firewall.always must list at least one source in
-      host_vars; immichframe_general and immichframe_account must be mappings and must
-      not set AuthenticationSecret, ImmichServerUrl, ApiKey or ApiKeyFile (the role
-      owns those); immichframe_config_dir must be an absolute path.
+      host_vars; immichframe_general must be a mapping and immichframe_accounts a
+      non-empty list of mappings, and neither may set AuthenticationSecret,
+      ImmichServerUrl, ApiKey or ApiKeyFile (the role owns those); immichframe_config_dir must be an absolute path.
     quiet: true
 
 - name: Assert the ImmichFrame secrets are vaulted
@@ -123,7 +127,11 @@
       -H "Authorization: Bearer $IMMICHFRAME_SECRET" \
       "http://localhost:{{ immichframe_port }}/api/Asset?clientIdentifier=ansible-probe"
     echo
-    python3 -c 'import json; d = json.load(open("/tmp/immichframe-assets.json")); print(len(d) if isinstance(d, list) else "not-a-list")'
+    python3 - 2>/dev/null <<'PY' || echo not-json
+    import json
+    d = json.load(open("/tmp/immichframe-assets.json"))
+    print(len(d) if isinstance(d, list) else "not-a-list")
+    PY
     rm -f /tmp/immichframe-assets.json
   args:
     executable: /bin/sh
@@ -152,7 +160,7 @@
       {{ (immichframe_assets.stdout_lines | default(['?', '?']))[1] | default('?') }}
       asset(s), running version {{ immichframe_landed_version }}. 401 means the
       AuthenticationSecret did not load; 0 assets or a 5xx means the frame cannot read
-      Immich (API key, its permissions, or the filters in immichframe_account match
+      Immich (API key, its permissions, or the filters in immichframe_accounts match
       nothing); a version below 1.0.41.0 cannot talk to Immich v4.
       Check `docker logs immichframe`.
     success_msg: >-

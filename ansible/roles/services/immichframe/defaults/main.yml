@@ -18,16 +18,21 @@ immichframe_config_dir: "{{ data_mount }}/immichframe/config"
 immichframe_immich_url: "http://immich-server:{{ immich_port | default(2283) }}"
 immichframe_immich_network: immich_network
 
-# Settings.yml is rendered from the two mappings below (templates/Settings.yml.j2).
+# Settings.yml is rendered from the two variables below (templates/Settings.yml.j2).
 # ImmichFrame runs in FILE mode, which refuses to start on an unknown key, so a typo
 # here fails the deploy rather than being ignored. Keys and their upstream defaults:
 # docker/Settings.example.yml in the ImmichFrame repository at the running version.
 # Set only what differs from upstream. The role owns four keys and refuses them here:
-# General.AuthenticationSecret, and the account's ImmichServerUrl, ApiKey, ApiKeyFile.
+# General.AuthenticationSecret, and each account's ImmichServerUrl, ApiKey, ApiKeyFile.
 immichframe_general: {}
-# What the frames show: Albums, People, Tags, Rating, ShowFavorites, ShowMemories, ...
-# Empty means every image the API key's user can see.
-immichframe_account: {}
+# What the frames show. Every entry becomes one ImmichFrame account on the SAME Immich
+# user and key; the frame draws from all of them. Read from Helpers/SearchFilters.cs at
+# v1.0.41.0: inside one account, Albums / People / Tags / ShowFavorites are OR-ed and
+# Rating (a MINIMUM, 1-5), the date bounds and ExcludedAlbums narrow that result. So
+# "album A or rated 3+" is two entries, "album A, rated 3+ only" is one. Albums and
+# People take Immich UUIDs. One empty entry means every image the key's user can see.
+immichframe_accounts:
+  - {}
 
 # Sources admitted to the published port (nft_scoped_fw). Set in host_vars; empty fails
 # the role. There is no "staged" list as for Immich: nothing can be claimed here, and
