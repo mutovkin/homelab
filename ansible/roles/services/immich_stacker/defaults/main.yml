@@ -1,0 +1,65 @@
+---
+# immich-stacker (#370): groups the files of one shot into Immich stacks and fills three
+# albums. One container that repeats a run every hour, plus a PostgreSQL of its own that
+# caches file checksums and tags. Upstream guide: docs/service.md in mutovkin/immich-stacker.
+
+# Exact version AND digest, bumped together and deliberately: a new version can group
+# differently and nobody reads the plan of a service. Before a bump, read the release
+# notes and deploy with immich_stacker_apply: false first.
+immich_stacker_version: 0.1.0
+immich_stacker_digest: sha256:28b2753dcd366d2091e8fad5717a3326816b6a1359cdaae8b710283a55492cf4
+
+# false: `serve` logs its plan and changes nothing. true: `serve --apply`, which creates
+# stacks in Immich. Set to true in host_vars only after the owner has read a plan.
+immich_stacker_apply: false
+
+# The image runs as 1000:1000. The photo archive is owned by another uid and closed to
+# others, so the container gets the archive's GROUP as a supplementary group: it can
+# read, and could not write even without the read-only mount. Set in host_vars; the role
+# proves a read before the service starts.
+immich_stacker_uid: 1000
+immich_stacker_gid: 1000
+immich_stacker_photos_gid: "{{ undef(hint='immich_stacker_photos_gid: the gid that may read the photo archive') }}"
+
+# The archive, by the Docker volume Immich's stack already mounts it from (read-only
+# NFS), at the same path Immich sees. One definition of the export, in the immich role.
+immich_stacker_photos_volume: immich_immich_photos
+immich_stacker_photos_path: /mnt/photos
+
+immich_stacker_immich_url: http://immich-server:2283
+immich_stacker_immich_network: immich_network
+
+# Local disk, never NFS: the journal folder uses file locks. It holds the undo journals,
+# the record of which stacks the tool made and which the owner took apart.
+immich_stacker_dir: "{{ data_mount }}/immich_stacker"
+immich_stacker_state_dir: "{{ immich_stacker_dir }}/state"
+immich_stacker_journal_dir: "{{ immich_stacker_state_dir }}/.local/state/immich-stack"
+immich_stacker_secrets_dir: "{{ immich_stacker_dir }}/secrets"
+immich_stacker_pgdata_dir: "{{ immich_stacker_dir }}/pgdata"
+
+# One-time seed: a folder ON THE CONTROLLER with journals from runs made by hand
+# (`-e immich_stacker_seed_journals=~/.local/state/immich-stack`). Files are copied only
+# where the host has none of that name. With an empty journal folder and no seed the role
+# refuses to start the service, unless immich_stacker_no_history is true (a library the
+# tool has never touched).
+immich_stacker_seed_journals: ""
+immich_stacker_no_history: false
+
+# Passed to the container as IMMICH_STACKER_<KEY>. The grouping and album settings below
+# are the ones the existing stacks and albums were made with; changing them changes what
+# the service considers its own work.
+immich_stacker_settings:
+  GROUPING_PANORAMAS: "true"
+  GROUPING_FIND_PANORAMAS: "true"
+  ALBUMS_EDITED: Edited
+  ALBUMS_HDR: HDR
+  ALBUMS_PANORAMAS: Panoramas
+# Extra settings for one host or one deploy, merged over the above. The first run reads
+# every photo in full and needs SERVICE_TIMEOUT: 24h (default 6h); remove it afterwards
+# so a hanging run is noticed.
+immich_stacker_settings_extra: {}
+
+# One-shot: undo ONE journal instead of serving
+# (`-e immich_stacker_undo_journal=<file name in the journal folder>`). Replaces the
+# service container for that deploy; the next plain deploy starts `serve` again.
+immich_stacker_undo_journal: ""
