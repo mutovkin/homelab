@@ -27,10 +27,12 @@ owner has read a plan, and only with the journals backed up (below).
 
 ## Identity and access
 
-- Runs as 1000:1000 with the archive's group (`immich_stacker_photos_gid`) added. The
-  archive is closed to others, and the group can read but not write. The role proves
-  this with a throwaway container before every start and also checks that a write is
-  refused.
+- Runs as 1000:1000 by default with the archive's group (`immich_stacker_photos_gid`)
+  added. On n5pro_docker it runs as the archive's owner (3000:3000) instead, because
+  thousands of files there are owner-only and the group cannot open them. Nothing but
+  the read-only NFS mount then stops a write, so the role proves both things with a
+  throwaway container before every start: every file and folder is readable, and a
+  write fails with "Read-only file system".
 - The archive is Immich's own read-only NFS volume (`immich_immich_photos`), mounted at
   the same path Immich uses.
 - The Immich API key and the database password are 0400 files, never environment

@@ -188,9 +188,12 @@ immichframe_accounts:
   - Albums:
       - 9b230a7f-f141-403a-9b41-cd67fbf084e9 # album "Edited"
 
-# immich-stacker (#370). The archive is owned 3000:3000 and closed to others (read from
-# inside immich-server, 2026-12-25); the service runs as 1000 with this group added.
-# Measured with throwaway containers: 1000 alone is refused, 1000 + group 3000 reads.
+# immich-stacker (#370). The archive is owned 3000:3000 and closed to others. The service
+# runs AS the owner: 7,407 files and one folder are owner-only (600/604/700), so 1000
+# with group 3000 added could list the archive but not read them (measured 2026-12-25,
+# first deploy). The NFS mount is read-only, which is what stops writes.
+immich_stacker_uid: 3000
+immich_stacker_gid: 3000
 immich_stacker_photos_gid: 3000
 # DRY: the service logs its plan and changes nothing. Flip only on the owner's word.
 immich_stacker_apply: false

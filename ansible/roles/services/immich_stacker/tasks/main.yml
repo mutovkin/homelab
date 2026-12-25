@@ -44,6 +44,58 @@
       vault.yml as plain scalars of letters, digits, '-' and '_'.
     quiet: true
 
+# --- Read proof, before anything on the host changes ---
+# It walks the whole archive: a first-file check passed here while 7,407 owner-only
+# files and one owner-only folder were closed to the group (measured 2026-12-25).
+# Throwaway container with the service's exact identity, on the image the stack's own
+# database uses (pulled here on a first deploy). A missing right would otherwise show
+# only as a failed run in the log.
+- name: Prove the service identity can read the photo archive
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network=none
+      - "--user={{ immich_stacker_uid }}:{{ immich_stacker_gid }}"
+      - "--group-add={{ immich_stacker_photos_gid }}"
+      - --security-opt=apparmor:unconfined
+      - --security-opt=no-new-privileges:true
+      - "--volume={{ immich_stacker_photos_volume }}:{{ immich_stacker_photos_path }}:ro"
+      - --entrypoint=sh
+      - postgres:18
+      - -c
+      - >-
+        set -eu;
+        n=$(ls {{ immich_stacker_photos_path }} | wc -l);
+        f=$(find {{ immich_stacker_photos_path }} -type f -print -quit);
+        head -c 16 "$f" > /dev/null;
+        u=$(find {{ immich_stacker_photos_path }} ! -readable | wc -l);
+        if w=$(touch {{ immich_stacker_photos_path }}/.immich-stacker-write-test 2>&1);
+        then echo WRITABLE; else echo "write=$w"; fi;
+        echo "entries=$n unreadable=$u"
+  register: immich_stacker_read
+  changed_when: false
+  ignore_errors: true
+  when: not ansible_check_mode
+
+- name: Assert the archive is readable and not writable
+  ansible.builtin.assert:
+    that:
+      - immich_stacker_read is not failed
+      - "'WRITABLE' not in immich_stacker_read.stdout"
+      - immich_stacker_read.stdout is search('write=.*Read-only file system')
+      - immich_stacker_read.stdout is search('entries=[1-9]')
+      - immich_stacker_read.stdout is search('unreadable=0$')
+    fail_msg: >-
+      uid {{ immich_stacker_uid }} with group {{ immich_stacker_photos_gid }} cannot
+      read all of {{ immich_stacker_photos_path }} from volume
+      {{ immich_stacker_photos_volume }} (unreadable = files and folders it may not
+      open), or a write was not refused by a read-only mount:
+      {{ immich_stacker_read.stdout | default('') }}
+      {{ immich_stacker_read.stderr | default('') | trim | split('\n') | last }}
+  when: not ansible_check_mode
+
 - name: Create the immich-stacker folders
   ansible.builtin.file:
     path: "{{ item.path }}"
@@ -133,48 +185,15 @@
     success_msg: "{{ immich_stacker_journals.matched }} journal(s) on the host."
   when: not ansible_check_mode
 
-# --- Read proof, before the service exists ---
-# Throwaway container with the service's exact identity, on an image already on the
-# host. A missing right would otherwise show only as a failed run in the log.
-- name: Prove the service identity can read the photo archive
-  ansible.builtin.command:
-    argv:
-      - docker
-      - run
-      - --rm
-      - --network=none
-      - "--user={{ immich_stacker_uid }}:{{ immich_stacker_gid }}"
-      - "--group-add={{ immich_stacker_photos_gid }}"
-      - --security-opt=apparmor:unconfined
-      - --security-opt=no-new-privileges:true
-      - "--volume={{ immich_stacker_photos_volume }}:{{ immich_stacker_photos_path }}:ro"
-      - --entrypoint=sh
-      - postgres:18
-      - -c
-      - >-
-        set -eu;
-        n=$(ls {{ immich_stacker_photos_path }} | wc -l);
-        f=$(find {{ immich_stacker_photos_path }} -type f | head -n 1);
-        head -c 16 "$f" > /dev/null;
-        if touch {{ immich_stacker_photos_path }}/.immich-stacker-write-test 2>/dev/null; then echo WRITABLE; fi;
-        echo "entries=$n"
-  register: immich_stacker_read
-  changed_when: false
-  ignore_errors: true
-  when: not ansible_check_mode
-
-- name: Assert the archive is readable and not writable
-  ansible.builtin.assert:
-    that:
-      - immich_stacker_read is not failed
-      - "'WRITABLE' not in immich_stacker_read.stdout"
-      - immich_stacker_read.stdout is search('entries=[1-9]')
-    fail_msg: >-
-      uid {{ immich_stacker_uid }} with group {{ immich_stacker_photos_gid }} cannot
-      read {{ immich_stacker_photos_path }} from volume {{ immich_stacker_photos_volume }},
-      or can write to it: {{ immich_stacker_read.stdout | default('') }}
-      {{ immich_stacker_read.stderr | default('') | trim | split('\n') | last }}
-  when: not ansible_check_mode
+# The service appends journals and may run as a different user than the one that seeded
+# them (copy with force: false leaves an existing file's owner alone).
+- name: Give the state folder to the service user
+  ansible.builtin.file:
+    path: "{{ immich_stacker_state_dir }}"
+    state: directory
+    recurse: true
+    owner: "{{ immich_stacker_uid }}"
+    group: "{{ immich_stacker_gid }}"
 
 - name: Deploy immich-stacker via the shared service pipeline
   ansible.builtin.include_role:
