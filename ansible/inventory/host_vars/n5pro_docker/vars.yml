@@ -172,6 +172,8 @@ immichframe_general:
   # Crop to the screen instead of padding with blurred bars (default false). The frames
   # are 16:10, most photos 3:2 or 4:3.
   ImageFill: true
+  # With fill already cropping, the slow zoom reads as too tight (default true).
+  ImageZoom: false
   ClockFormat: HH:mm # 24-hour (default hh:mm)
   PhotoDateFormat: yyyy-MM-dd # ISO 8601 (default MM/dd/yyyy)
   UnitSystem: metric
