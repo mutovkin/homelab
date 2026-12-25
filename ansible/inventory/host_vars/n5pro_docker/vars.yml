@@ -57,6 +57,9 @@ services:
   # Slideshow server for the photo frames (#384). Joins Immich's network, so it must
   # come AFTER immich; proxied as immichframe.<domain>.
   - immichframe
+  # Hourly stacking service for Immich (#370). Mounts Immich's photo volume and joins
+  # its network, so it must come AFTER immich.
+  - immich_stacker
 # services:
 #   - postgresql
 #   - frigate
@@ -184,6 +187,20 @@ immichframe_accounts:
   - Rating: 1
   - Albums:
       - 9b230a7f-f141-403a-9b41-cd67fbf084e9 # album "Edited"
+
+# immich-stacker (#370). The archive is owned 3000:3000 and closed to others. The service
+# runs AS the owner: 7,407 files and one folder are owner-only (600/604/700), so 1000
+# with group 3000 added could list the archive but not read them (measured 2026-12-25,
+# first deploy). The NFS mount is read-only, which is what stops writes.
+immich_stacker_uid: 3000
+immich_stacker_gid: 3000
+immich_stacker_photos_gid: 3000
+# DRY: the service logs its plan and changes nothing. Flip only on the owner's word.
+immich_stacker_apply: false
+# First run only: it reads every photo in full. Remove once the first plan is logged, so
+# a hanging run is noticed after the default 6h.
+immich_stacker_settings_extra:
+  SERVICE_TIMEOUT: 24h
 
 # --- mcl_lms_hook (#262) ------------------------------------------------------
 # Workbench CTs allowed to stop/start/status the `lms` container through the

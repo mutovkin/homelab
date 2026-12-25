@@ -16,6 +16,7 @@ Immich holds two kinds of content, and the role keeps them apart:
 All four containers live on the role's own `immich_network`. Only `immich-server`
 publishes a port. ImmichFrame (`services/immichframe`, #384) joins this network as a
 fifth container to reach `immich-server`, and can therefore reach the other three too.
+So do `immich-stacker` and its own PostgreSQL (`services/immich_stacker`, #370).
 
 | Service                 | Image                                                              | Port            | Purpose                                        |
 | ----------------------- | ------------------------------------------------------------------ | --------------- | ---------------------------------------------- |
@@ -53,7 +54,9 @@ The archive is protected by three independent locks. Any one is sufficient.
 
 1. **TrueNAS share is Read Only** — the server refuses writes whatever the client asks.
 2. **The docker NFS volume is mounted `ro`.**
-3. **The volume is bound `:ro`** into `immich-server`, the only container that sees it.
+3. **The volume is bound `:ro`** into `immich-server`. One other container mounts it,
+   also `:ro`: `immich-stacker` (`services/immich_stacker`, #370), which checks locks 2
+   and 3 for its own mount before every start.
 
 Every deploy asserts locks 2 and 3 separately (`tasks/archive_lock.yml`), because each
 alone would satisfy a refused write: lock 2 from the NFS superblock options in the

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Managed by Ansible (services/immich_stacker role, #370).
+#
+# The service mounts Immich's photo archive, a docker NFS volume that is mounted when a
+# container starts. If the docker LXC boots before TrueNAS serves NFS, that start fails
+# and the restart policy never retries it. The unit is ordered after
+# immich-nfs-heal.service, which waits for the exports, so by now NFS is either up or
+# that unit has failed, and then this `up` fails loudly too.
+set -euo pipefail
+
+cd "{{ data_mount }}/deploy/immich_stacker"
+# Keep compose.yaml in sync with the `files:` arg of the shared deploy task in
+# roles/services/_deploy/tasks/main.yml.
+
+# A one-shot `undo` deploy must not run again at every boot.
+if grep -qx "IMMICH_STACKER_RESTART='no'" .env; then
+  echo "immich-stacker-heal: last deploy was a one-shot; not starting it again."
+  exit 0
+fi
+
+if ! docker compose -f compose.yaml --env-file .env up -d; then
+  echo "immich-stacker-heal: docker compose up FAILED; immich-stacker is NOT running." >&2
+  exit 1
+fi

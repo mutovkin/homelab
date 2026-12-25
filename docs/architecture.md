@@ -92,6 +92,7 @@ All Docker networks use 172.x.x.x subnets to avoid conflicts with the LAN (192.1
 | Immich         | `immich_network`            | 172.31.0.0/24 | 172.31.0.1 |
 | Navidrome      | `navidrome_network`         | 172.30.0.0/24 | 172.30.0.1 |
 | ImmichFrame → Immich | `immich_network` (shared, external) | 172.31.0.0/24 | 172.31.0.1 |
+| immich-stacker (+ its PostgreSQL) → Immich | `immich_network` (shared, external) | 172.31.0.0/24 | 172.31.0.1 |
 | NextCloud → PG | `postgres_network` (shared) | 172.21.0.0/24 | 172.21.0.1 |
 
 Immich deliberately does **not** attach to `postgres_network`: it runs its own
@@ -99,7 +100,7 @@ VectorChord-enabled `immich-postgres` sidecar on `immich_network` (#91), because
 shared server is vanilla `postgres:18` and Immich needs VectorChord loaded at server start, plus
 superuser rights for its built-in dumps (its own instance runs PostgreSQL 19).
 
-Portainer, Watchtower, LMS, Navidrome (#342), Immich (#368) and ImmichFrame (#384) are deployed today (#91 tracks the rest).
+Portainer, Watchtower, LMS, Navidrome (#342), Immich (#368), ImmichFrame (#384) and immich-stacker (#370) are deployed today (#91 tracks the rest).
 LMS has no docker network (`network_mode: host`). `postgres_network`'s subnet is
 hardcoded in the postgresql role — the same literal value on either host
 (separate NAT'd bridges). 172.30.0.0/24 went to Navidrome (#342), so the 172.26–172.31
@@ -158,7 +159,7 @@ for direct access to 5× 26TB HDDs.
 | Host   | Docker Host           | Services                                                                       |
 | ------ | --------------------- | ------------------------------------------------------------------------------ |
 | EQ12   | CT 101 (deb-docker)   | PostgreSQL, Observability, Vaultwarden, SearXNG, Joplin, Portainer, Watchtower |
-| N5 Pro | CT 201 (n5pro-docker) | LMS, Navidrome, Immich, ImmichFrame, Portainer, Watchtower (planned #91: PostgreSQL, Frigate, NextCloud) |
+| N5 Pro | CT 201 (n5pro-docker) | LMS, Navidrome, Immich, ImmichFrame, immich-stacker, Portainer, Watchtower (planned #91: PostgreSQL, Frigate, NextCloud) |
 
 Service placement is configured via `ansible/inventory/host_vars/*/vars.yml` — the
 `services` list variable controls which compose stacks deploy to which Docker host.

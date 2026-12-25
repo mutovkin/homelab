@@ -1,0 +1,83 @@
+# immich-stacker (#370): hourly stacking service for Immich and its own cache database.
+# No published ports, no Docker socket.
+services:
+  immich-stacker:
+    # Exact version + digest: no watchtower labels on purpose (a pinned reference gets
+    # no notifications, and an automatic update could regroup the library). Bumps are
+    # manual: https://github.com/mutovkin/immich-stacker/releases
+    image: ghcr.io/mutovkin/immich-stacker:${IMMICH_STACKER_VERSION:?required}@${IMMICH_STACKER_DIGEST:?required}
+    container_name: immich-stacker
+    command: ${IMMICH_STACKER_COMMAND:?required}
+    restart: ${IMMICH_STACKER_RESTART:?required}
+    # It finishes the change it is making, in order, on SIGTERM.
+    stop_grace_period: 2m
+    user: "${IMMICH_STACKER_UID:?required}:${IMMICH_STACKER_GID:?required}"
+    group_add:
+      - "${IMMICH_STACKER_PHOTOS_GID:?required}"
+    security_opt:
+      - "apparmor:unconfined"
+      - "no-new-privileges:true"
+    depends_on:
+      immich-stacker-postgres:
+        condition: service_healthy
+    env_file:
+      # IMMICH_STACKER_* settings, templated by the role. No secrets: both are files.
+      - ${IMMICH_STACKER_DIR:?required}/stacker.env
+    environment:
+      TZ: ${TIMEZONE:?required}
+      IMMICH_STACKER_IMMICH_URL: ${IMMICH_STACKER_IMMICH_URL:?required}
+      IMMICH_STACKER_IMMICH_KEY_FILE: /run/secrets/immich-key
+      IMMICH_STACKER_DATABASE_URL: postgres://stacker@immich-stacker-postgres/stacker
+      IMMICH_STACKER_DATABASE_PASSWORD_FILE: /run/secrets/db-password
+    volumes:
+      - immich_photos:${IMMICH_STACKER_PHOTOS_PATH:?required}:ro
+      - ${IMMICH_STACKER_SECRETS_DIR:?required}/immich-key:/run/secrets/immich-key:ro
+      - ${IMMICH_STACKER_SECRETS_DIR:?required}/db-password:/run/secrets/db-password:ro
+      - ${IMMICH_STACKER_STATE_DIR:?required}:/state
+    networks:
+      - immich_network
+    # The image ships its own HEALTHCHECK (`immich-stacker healthcheck`); none here.
+
+  immich-stacker-postgres:
+    # A cache the scan can rebuild: no backup, no restore drill. Plain PostgreSQL, no
+    # extensions. Floating major like the fleet's shared server; notified, never
+    # auto-updated.
+    image: postgres:18
+    container_name: immich-stacker-postgres
+    restart: unless-stopped
+    security_opt:
+      - "apparmor:unconfined"
+      - "no-new-privileges:true"
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.monitor-only=true"
+    environment:
+      TZ: ${TIMEZONE:?required}
+      POSTGRES_USER: stacker
+      POSTGRES_DB: stacker
+      POSTGRES_PASSWORD_FILE: /run/secrets/db-password
+    volumes:
+      # PostgreSQL 18 images keep their data under /var/lib/postgresql/<major>.
+      - ${IMMICH_STACKER_PGDATA_DIR:?required}:/var/lib/postgresql
+      - ${IMMICH_STACKER_SECRETS_DIR:?required}/db-password:/run/secrets/db-password:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stacker -d stacker"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - immich_network
+
+volumes:
+  # Immich's read-only NFS volume for the archive (roles/services/immich). External: this
+  # stack never creates or removes it.
+  immich_photos:
+    name: ${IMMICH_STACKER_PHOTOS_VOLUME:?required}
+    external: true
+
+networks:
+  # Immich's network, external. Both containers join it: the n5pro subnet pins are full,
+  # so the stack has no network of its own (same trade-off as ImmichFrame).
+  immich_network:
+    name: ${IMMICH_STACKER_IMMICH_NETWORK:?required}
+    external: true

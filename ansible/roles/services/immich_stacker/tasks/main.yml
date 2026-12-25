@@ -1,0 +1,388 @@
+---
+# immich-stacker (#370). Order:
+#   asserts -> read proof (before anything on the host changes) -> folders -> secrets
+#   and settings -> journal seed -> history guard -> boot heal unit -> _deploy ->
+#   restart on a changed key -> the service is healthy and has not failed a run.
+
+- name: Assert immich-stacker configuration
+  ansible.builtin.assert:
+    that:
+      # Joins Immich's network and mounts Immich's photo volume.
+      - "'immich' in services"
+      - services.index('immich') < services.index('immich_stacker')
+      - immich_stacker_apply is boolean
+      - immich_stacker_no_history is boolean
+      - immich_stacker_version is match('[0-9]+[.][0-9]+[.][0-9]+')
+      - immich_stacker_version | regex_replace('[0-9.]', '') | length == 0
+      - immich_stacker_digest is match('sha256:')
+      - immich_stacker_digest | length == 71
+      - immich_stacker_settings is mapping
+      - immich_stacker_settings_extra is mapping
+      # Both are files; a key or password in the settings would land in a 0644 env file.
+      - >-
+        (immich_stacker_settings | combine(immich_stacker_settings_extra)) | list | map('upper')
+        | select('search', 'KEY|PASSWORD|DATABASE_URL|IMMICH_URL') | list | length == 0
+      - immich_stacker_undo_journal | regex_replace('[A-Za-z0-9_.-]', '') | length == 0
+    fail_msg: >-
+      immich-stacker config invalid: 'immich' must come before 'immich_stacker' in this
+      host's services list; immich_stacker_apply and immich_stacker_no_history must be
+      booleans; the image is pinned by an exact x.y.z version and a sha256 digest;
+      immich_stacker_settings(_extra) are mappings and must not carry the API key, the
+      database password or the two URLs (the role owns those);
+      immich_stacker_undo_journal is a bare file name.
+    quiet: true
+
+- name: Assert the immich-stacker secrets are vaulted
+  ansible.builtin.assert:
+    that:
+      - vault_immich_stacker_api_key | default('') | string | length >= 20
+      - vault_immich_stacker_api_key | default('') | string | regex_replace('[A-Za-z0-9_-]', '') | length == 0
+      - vault_immich_stacker_db_password | default('') | string | length >= 24
+      - vault_immich_stacker_db_password | default('') | string | regex_replace('[A-Za-z0-9_-]', '') | length == 0
+    fail_msg: >-
+      vault_immich_stacker_api_key (the Immich API key made for stacking) and
+      vault_immich_stacker_db_password (24+ characters) must be set in host_vars
+      vault.yml as plain scalars of letters, digits, '-' and '_'.
+    quiet: true
+
+# --- Read proof, before anything on the host changes ---
+# It walks the whole archive: a first-file check passed here while 7,407 owner-only
+# files and one owner-only folder were closed to the group (measured 2026-12-25).
+# The service runs as the archive's owner here, so file modes stop nothing and the
+# read-only mount is the only lock. The probe binds the volume `:ro`, which alone would
+# refuse the write, so the NFS mount's own options are read too (`mount=` line: the
+# superblock options after the ` - ` in mountinfo), the same evidence the immich role
+# uses for its lock 2.
+# Throwaway container with the service's exact identity, on the image the stack's own
+# database uses (pulled here on a first deploy). A missing right would otherwise show
+# only as a failed run in the log.
+# `docker run --volume=<name>` creates a missing volume as an empty local one, which
+# Immich's next `compose up` would then adopt as its archive. Fail here instead.
+- name: Check that the archive volume exists
+  ansible.builtin.command:
+    argv: [docker, volume, inspect, --format, "{{ '{{.Driver}}' }}", "{{ immich_stacker_photos_volume }}"]
+  register: immich_stacker_volume
+  changed_when: false
+  check_mode: false
+
+- name: Prove the service identity can read the photo archive
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network=none
+      - "--user={{ immich_stacker_uid }}:{{ immich_stacker_gid }}"
+      - "--group-add={{ immich_stacker_photos_gid }}"
+      - --security-opt=apparmor:unconfined
+      - --security-opt=no-new-privileges:true
+      - "--volume={{ immich_stacker_photos_volume }}:{{ immich_stacker_photos_path }}:ro"
+      - --entrypoint=sh
+      - postgres:18
+      - -c
+      - >-
+        set -eu;
+        n=$(ls {{ immich_stacker_photos_path }} | wc -l);
+        f=$(find {{ immich_stacker_photos_path }} -type f -print -quit);
+        head -c 16 "$f" > /dev/null;
+        frc=0;
+        find {{ immich_stacker_photos_path }} ! -type l ! -readable > /tmp/unreadable || frc=$?;
+        u=$(wc -l < /tmp/unreadable);
+        if w=$(touch {{ immich_stacker_photos_path }}/.immich-stacker-write-test 2>&1);
+        then echo WRITABLE; rm -f {{ immich_stacker_photos_path }}/.immich-stacker-write-test;
+        else echo "write=$w"; fi;
+        awk -v m={{ immich_stacker_photos_path }}
+        '$5 == m { sub(/.* - /, ""); print "mount=" $0 }' /proc/self/mountinfo;
+        echo "entries=$n unreadable=$u find_rc=$frc"
+  register: immich_stacker_read
+  changed_when: false
+  ignore_errors: true
+  when: not ansible_check_mode
+
+- name: Assert the archive is readable and not writable
+  ansible.builtin.assert:
+    that:
+      - immich_stacker_read is not failed
+      - "'WRITABLE' not in immich_stacker_read.stdout"
+      - immich_stacker_read.stdout is search('mount=nfs4? [^ ]+ ro(,|$)', multiline=true)
+      - immich_stacker_read.stdout is search('write=.*Read-only file system')
+      - immich_stacker_read.stdout is search('entries=[1-9]')
+      - immich_stacker_read.stdout is search('unreadable=0 find_rc=0$')
+    fail_msg: >-
+      uid {{ immich_stacker_uid }} with group {{ immich_stacker_photos_gid }} cannot
+      read all of {{ immich_stacker_photos_path }} from volume
+      {{ immich_stacker_photos_volume }} (unreadable = files and folders it may not
+      open), or the volume is not an NFS mount that is read-only in itself (the `mount=`
+      line must show `ro` first in its options), or a write was not refused:
+      {{ immich_stacker_read.stdout | default('') }}
+      {{ immich_stacker_read.stderr | default('') | trim | split('\n') | last }}
+  when: not ansible_check_mode
+
+- name: Create the immich-stacker folders
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ 'root' if item.owner == 'root' else immich_stacker_gid }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ immich_stacker_dir }}", owner: root, mode: "0755"}
+    - {path: "{{ immich_stacker_state_dir }}", owner: "{{ immich_stacker_uid }}", mode: "0700"}
+    - {path: "{{ immich_stacker_state_dir }}/.local", owner: "{{ immich_stacker_uid }}", mode: "0700"}
+    - {path: "{{ immich_stacker_state_dir }}/.local/state", owner: "{{ immich_stacker_uid }}", mode: "0700"}
+    - {path: "{{ immich_stacker_journal_dir }}", owner: "{{ immich_stacker_uid }}", mode: "0700"}
+    - {path: "{{ immich_stacker_secrets_dir }}", owner: "{{ immich_stacker_uid }}", mode: "0500"}
+  loop_control:
+    label: "{{ item.path }}"
+
+# pgdata is created once and then left to the postgres image, which chowns it to its own
+# user on first start; a managed owner or mode here would fight it on every run.
+- name: Look for the cache database folder
+  ansible.builtin.stat:
+    path: "{{ immich_stacker_pgdata_dir }}"
+  register: immich_stacker_pgdata
+
+- name: Create the cache database folder
+  ansible.builtin.file:
+    path: "{{ immich_stacker_pgdata_dir }}"
+    state: directory
+    mode: "0755"
+  when: not immich_stacker_pgdata.stat.exists
+
+# Both files hold a secret: template (the value never enters module args) + diff: false.
+# Owned by the stacker's uid; the postgres entrypoint reads its copy as root.
+- name: Template the immich-stacker secret files
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ immich_stacker_secrets_dir }}/{{ item }}"
+    owner: "{{ immich_stacker_uid }}"
+    group: "{{ immich_stacker_gid }}"
+    mode: "0400"
+  diff: false
+  loop:
+    - immich-key
+    - db-password
+
+- name: Template the immich-stacker settings
+  ansible.builtin.template:
+    src: stacker.env.j2
+    dest: "{{ immich_stacker_dir }}/stacker.env"
+    mode: "0644"
+
+# --- Journals: what the tool did before it became a service ---
+# force: false never overwrites: the service appends journals of its own and `undo`
+# marks old ones, so the host copy is the truth once it exists.
+- name: Seed journals from the controller
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ immich_stacker_journal_dir }}/{{ item | basename }}"
+    owner: "{{ immich_stacker_uid }}"
+    group: "{{ immich_stacker_gid }}"
+    mode: "0600"
+    force: false
+  with_fileglob:
+    - "{{ immich_stacker_seed_journals | expanduser }}/*.jsonl"
+  loop_control:
+    label: "{{ item | basename }}"
+  when: immich_stacker_seed_journals | length > 0
+
+- name: Count journals on the host
+  ansible.builtin.find:
+    paths: "{{ immich_stacker_journal_dir }}"
+    patterns: "*.jsonl"
+  register: immich_stacker_journals
+
+# A mistyped folder matches nothing and with_fileglob then skips without a word.
+- name: Assert the seed folder held journals and all of them are on the host
+  ansible.builtin.assert:
+    that:
+      - immich_stacker_seed_names | length > 0
+      - immich_stacker_seed_names | difference(immich_stacker_host_names) | length == 0
+    fail_msg: >-
+      immich_stacker_seed_journals={{ immich_stacker_seed_journals }} holds
+      {{ immich_stacker_seed_names | length }} *.jsonl file(s) on this machine; missing
+      on the host: {{ immich_stacker_seed_names | difference(immich_stacker_host_names) }}
+  vars:
+    immich_stacker_seed_names: >-
+      {{ lookup('ansible.builtin.fileglob', (immich_stacker_seed_journals | expanduser) ~ '/*.jsonl', wantlist=true)
+         | map('basename') | list }}
+    immich_stacker_host_names: "{{ immich_stacker_journals.files | map(attribute='path') | map('basename') | list }}"
+  when: immich_stacker_seed_journals | length > 0 and not ansible_check_mode
+
+# Without its journals the service does not know which stacks it made or which the
+# owner dissolved, and would plan to make dissolved stacks again. Probed from the
+# folder itself on every run, so a seed that never started cannot leave this unarmed.
+# It cannot tell a half-finished seed from a whole one: that is the seeding run's own
+# assert above, which goes red until every file is across.
+- name: Refuse to start without history
+  ansible.builtin.assert:
+    that:
+      - immich_stacker_journals.matched > 0 or immich_stacker_no_history
+    fail_msg: >-
+      {{ immich_stacker_journal_dir }} holds no journals. If the tool has been run by
+      hand against this library, seed them:
+      -e immich_stacker_seed_journals=<folder on this machine>. If it never has, set
+      immich_stacker_no_history: true in host_vars.
+    success_msg: "{{ immich_stacker_journals.matched }} journal(s) on the host."
+  when: not ansible_check_mode
+
+# The service appends journals and may run as a different user than the one that seeded
+# them (copy with force: false leaves an existing file's owner alone).
+- name: Give the state folder to the service user
+  ansible.builtin.file:
+    path: "{{ immich_stacker_state_dir }}"
+    state: directory
+    recurse: true
+    follow: false
+    owner: "{{ immich_stacker_uid }}"
+    group: "{{ immich_stacker_gid }}"
+
+# --- Undo: the journal must exist, or the one-shot exits 1 after a green deploy ---
+- name: Look for the journal to undo
+  ansible.builtin.stat:
+    path: "{{ immich_stacker_journal_dir }}/{{ immich_stacker_undo_journal }}"
+  register: immich_stacker_undo_file
+  when: immich_stacker_undo_journal | length > 0
+
+- name: Assert the journal to undo is on the host
+  ansible.builtin.assert:
+    that: immich_stacker_undo_file.stat.exists
+    fail_msg: "No journal {{ immich_stacker_undo_journal }} in {{ immich_stacker_journal_dir }}."
+  when: immich_stacker_undo_journal | length > 0
+
+# --- Boot heal ---
+- name: Install the immich-stacker boot heal script
+  ansible.builtin.template:
+    src: immich-stacker-heal.sh.j2
+    dest: /usr/local/bin/immich-stacker-heal.sh
+    mode: "0755"
+  register: immich_stacker_heal_script
+
+- name: Install the immich-stacker boot heal unit
+  ansible.builtin.template:
+    src: immich-stacker-heal.service.j2
+    dest: /etc/systemd/system/immich-stacker-heal.service
+    mode: "0644"
+  register: immich_stacker_heal_unit
+
+# --check cannot enable a unit it did not write. Narrow gate, as in the immich role.
+- name: Enable the immich-stacker boot heal unit
+  ansible.builtin.systemd_service:
+    name: immich-stacker-heal.service
+    enabled: true
+    daemon_reload: "{{ immich_stacker_heal_unit.changed }}"
+  when: not (ansible_check_mode and immich_stacker_heal_unit is changed)
+
+- name: Deploy immich-stacker via the shared service pipeline
+  ansible.builtin.include_role:
+    name: services/_deploy
+  vars:
+    svc: immich_stacker
+
+# Running the unit is its test: on a converged stack `up -d` changes nothing, and a
+# broken script leaves the unit failed. RemainAfterExit keeps it active until reboot, so
+# `started` alone would never run an edited script before the next cold boot: a changed
+# script or unit is run again now. Safe in undo mode, the script skips a one-shot.
+- name: Run the boot heal unit
+  ansible.builtin.systemd_service:
+    name: immich-stacker-heal.service
+    state: "{{ 'restarted' if (immich_stacker_heal_script is changed or immich_stacker_heal_unit is changed) else 'started' }}"
+  when: not ansible_check_mode
+
+# The API key is a bind-mounted file read once at startup, and compose ignores a change
+# in a bind mount's content. Keyed on durable state (the file's mtime against the
+# container's start), as in the immichframe role; a container this run created started
+# after the file was written and is left alone. The database password is different:
+# postgres applies it only when the data folder is first made (see the README).
+- name: Restart immich-stacker when its API key is newer than the running container
+  ansible.builtin.shell: |
+    set -eu
+    started_at=$(docker inspect --format '{{ '{{.State.StartedAt}}' }}' immich-stacker)
+    [ -n "$started_at" ]
+    started=$(date -d "$started_at" +%s)
+    if [ "$(stat -c %Y "{{ immich_stacker_secrets_dir }}/immich-key")" -ge "$started" ]; then
+      docker restart immich-stacker >/dev/null
+      echo restarted
+    else
+      echo current
+    fi
+  args:
+    executable: /bin/sh
+  register: immich_stacker_restart_result
+  changed_when: "'restarted' in immich_stacker_restart_result.stdout"
+  when: not ansible_check_mode and immich_stacker_undo_journal | length == 0
+
+# The first run reads every photo and takes hours, so a deploy cannot wait for a plan.
+# It asks the image's own healthcheck, then the log: this container logged its start,
+# and no run failed in the last 10 minutes. A wrong database fails a run within seconds.
+# The count is one sample, taken when healthy is first seen; a slower failure is left to
+# the healthcheck, which turns unhealthy after three failed runs in a row.
+# A wrong Immich key or URL does NOT show here on a first deploy: the service scans the
+# archive before it first calls Immich. An idle service logs one line an hour, so "some
+# recent log line" would fail most deploys of a healthy service.
+- name: Wait for immich-stacker to report healthy
+  ansible.builtin.shell: |
+    set -euo pipefail
+    started_at=$(docker inspect --format '{{ '{{.State.StartedAt}}' }}' immich-stacker)
+    [ -n "$started_at" ]
+    docker inspect --format '{{ '{{.State.Status}} {{.State.Health.Status}}' }}' immich-stacker
+    since_start=$(docker logs --since "$started_at" immich-stacker 2>&1)
+    printf '%s\n' "$since_start" | grep -c '"msg":"service started"' || true
+    # Not before this start: a restart keeps the log, and the failures that led to a
+    # key rotation would fail the deploy that fixed them.
+    start_s=$(date -d "$started_at" +%s)
+    floor_s=$(( $(date +%s) - 600 ))
+    recent=$(docker logs --since "$(( start_s > floor_s ? start_s + 1 : floor_s ))" immich-stacker 2>&1)
+    printf '%s\n' "$recent" | grep -c '"msg":"run failed"' || true
+  args:
+    executable: /bin/bash
+  register: immich_stacker_state
+  changed_when: false
+  until: immich_stacker_state.stdout_lines[0] | default('') == 'running healthy'
+  retries: 18
+  delay: 10
+  ignore_errors: true
+  when: not ansible_check_mode and immich_stacker_undo_journal | length == 0
+
+- name: Assert immich-stacker is healthy and has not failed a run
+  ansible.builtin.assert:
+    that:
+      - immich_stacker_state.stdout_lines | default([]) | length == 3
+      - immich_stacker_state.stdout_lines[0] == 'running healthy'
+      - immich_stacker_state.stdout_lines[1] | int > 0
+      - immich_stacker_state.stdout_lines[2] == '0'
+    fail_msg: >-
+      immich-stacker is not healthy: state
+      '{{ (immich_stacker_state.stdout_lines | default([]))[0] | default('?') }}' (want
+      'running healthy'),
+      {{ (immich_stacker_state.stdout_lines | default([]))[1] | default('?') }}
+      `service started` line(s) since the container started (want 1 or more),
+      {{ (immich_stacker_state.stdout_lines | default([]))[2] | default('?') }} failed
+      run(s) in the last 10 minutes (want 0). See `docker logs immich-stacker`.
+      {{ immich_stacker_state.stderr | default('') | trim | split('\n') | last }}
+    success_msg: >-
+      immich-stacker {{ immich_stacker_version }} is running
+      ({{ 'APPLYING CHANGES' if immich_stacker_apply else 'dry: plans only' }}).
+  when: not ansible_check_mode and immich_stacker_undo_journal | length == 0
+
+# `compose up -d` returns as soon as the one-shot has started. Its exit code is the
+# result: 0 undone, anything else not (a partly failed undo exits 1 without logging
+# `run failed`). Never exercised live.
+- name: Wait for the undo to finish
+  ansible.builtin.command:
+    argv: [timeout, "1800", docker, wait, immich-stacker]
+  register: immich_stacker_undo_exit
+  changed_when: false
+  ignore_errors: true
+  when: not ansible_check_mode and immich_stacker_undo_journal | length > 0
+
+- name: Assert the undo succeeded
+  ansible.builtin.assert:
+    that:
+      - immich_stacker_undo_exit is not failed
+      - immich_stacker_undo_exit.stdout | trim == '0'
+    fail_msg: >-
+      undo of {{ immich_stacker_undo_journal }} did not finish cleanly: exit code
+      '{{ immich_stacker_undo_exit.stdout | default('') | trim }}' (want 0; empty means
+      it was still running after 30 minutes). See `docker logs immich-stacker`.
+  when: not ansible_check_mode and immich_stacker_undo_journal | length > 0

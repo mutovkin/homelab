@@ -1,0 +1,15 @@
+# Managed by Ansible (services/immich_stacker role, #370).
+[Unit]
+Description=Start immich-stacker once the photo archive's NFS export is served
+# After= on a oneshot waits for it to finish: immich-nfs-heal returns when the exports
+# are published (or it has given up).
+After=docker.service immich-nfs-heal.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/immich-stacker-heal.sh
+
+[Install]
+WantedBy=multi-user.target

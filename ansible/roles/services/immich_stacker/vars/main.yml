@@ -1,0 +1,7 @@
+---
+# Derived, not configurable: what the container runs follows from two inputs only.
+immich_stacker_command: >-
+  {{ ('undo /state/.local/state/immich-stack/' ~ immich_stacker_undo_journal) if immich_stacker_undo_journal | length > 0
+     else ('serve --apply' if immich_stacker_apply else 'serve') }}
+# `undo` ends by itself; unless-stopped would run it again and again.
+immich_stacker_restart: "{{ 'no' if immich_stacker_undo_journal | length > 0 else 'unless-stopped' }}"

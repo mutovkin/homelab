@@ -164,6 +164,16 @@ for file in "${files[@]}"; do
     printf '%s=%s\n' "${var}" "$(dummy_value "${var}")" >>"${env_file}"
   done < <(grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*' "${file}" | cut -c3- | sort -u || true)
 
+  # A service-level `env_file:` must exist or `config` fails. The role templates the
+  # real one on the host (first use: immich_stacker, `${..._DIR}/stacker.env`); here an
+  # empty file under the dummy *_DIR value stands in for it.
+  while read -r name; do
+    [[ -n "${name}" ]] || continue
+    mkdir -p /tmp/ci-compose-validation
+    : >"/tmp/ci-compose-validation/${name}"
+  done < <(grep -vE '^[[:space:]]*#' "${file}" |
+    grep -oE '\$\{[A-Za-z0-9_]*_DIR[^}]*\}/[A-Za-z0-9._-]+\.env' | sed 's|.*/||' | sort -u || true)
+
   # Capture stderr: compose reports an unresolved variable as a *warning* and still
   # exits 0, so the exit code alone would let a blank interpolation through.
   if ! config_out="$("${compose[@]}" -f "${file}" --env-file "${env_file}" config -q 2>&1)"; then

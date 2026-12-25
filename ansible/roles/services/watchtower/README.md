@@ -54,10 +54,14 @@ choice is whether it *also* carries `monitor-only=true`.
 
 | Class | Labels | Services |
 | ----- | ------ | -------- |
-| Stateful / schema-migrating | `enable` + `monitor-only` | postgres, joplin-server, grafana, victoriametrics, victorialogs, nextcloud, immich-postgres, immich-redis, frigate |
+| Stateful / schema-migrating | `enable` + `monitor-only` | postgres, joplin-server, grafana, victoriametrics, victorialogs, nextcloud, immich-postgres, immich-redis, immich-stacker-postgres, frigate |
 | Proven breaking-change history | `enable` + `monitor-only` | vector (0.57 shipped two breaking changes and killed the log pipeline for ~30 days), telegraf (same shape: floating tag + bind-mounted config), immichframe (same shape; no breakage observed here, but file mode stops startup on an unknown key) |
 | Secrets store / socket holder | `enable` + `monitor-only` | vaultwarden, portainer, telegraf, watchtower itself |
 | Restart-tolerant, low blast radius | `enable` only (auto-updates) | searxng, lms, pgadmin4, navidrome, immich-server, immich-machine-learning, nextcloud-redis |
+
+`immich-stacker` itself carries no labels: it is pinned by version and digest, which
+opts an image out of every notification anyway, and its bumps are a deliberate deploy
+(`services/immich_stacker` README).
 
 Note `telegraf` qualifies twice over. It bind-mounts `/var/run/docker.sock`, and the
 `:ro` flag on a unix socket is cosmetic — the Docker API is bidirectional over that
