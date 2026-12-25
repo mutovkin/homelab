@@ -54,6 +54,9 @@ services:
   # photo archive mounted read-only as an external library. Server and
   # ML auto-update within `v4` by operator choice (#380); database and valkey are pinned.
   - immich
+  # Slideshow server for the photo frames (#384). Joins Immich's network, so it must
+  # come AFTER immich; proxied as frame.<domain>.
+  - immichframe
 # services:
 #   - postgresql
 #   - frigate
@@ -150,6 +153,22 @@ immich_firewall:
     - 192.168.48.0/24 # operator workstation subnet
   staged:
     - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
+
+# ImmichFrame's published port (roles/services/immichframe, #384). One list: there is
+# nothing to claim, and the picture routes require the frame's AuthenticationSecret. The
+# frames themselves connect through the reverse proxy, never to this port.
+immichframe_firewall:
+  always:
+    - 192.168.48.0/24 # operator workstation subnet
+    - 192.168.25.15/32 # eq12_docker (CT 101): the reverse proxy's egress address
+
+# What the frames show (#384): every photo with a star rating, plus the "Edited" album
+# whether rated or not. Two entries because inside one entry a rating NARROWS the album
+# instead of adding to it. Counts on 2026-12-24: 5038 rated, 802 in Edited, 320 in both.
+immichframe_accounts:
+  - Rating: 1
+  - Albums:
+      - 9b230a7f-f141-403a-9b41-cd67fbf084e9 # album "Edited"
 
 # --- mcl_lms_hook (#262) ------------------------------------------------------
 # Workbench CTs allowed to stop/start/status the `lms` container through the

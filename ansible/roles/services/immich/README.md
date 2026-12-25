@@ -14,7 +14,8 @@ Immich holds two kinds of content, and the role keeps them apart:
 ## Services
 
 All four containers live on the role's own `immich_network`. Only `immich-server`
-publishes a port.
+publishes a port. ImmichFrame (`services/immichframe`, #384) joins this network as a
+fifth container to reach `immich-server`, and can therefore reach the other three too.
 
 | Service                 | Image                                                              | Port            | Purpose                                        |
 | ----------------------- | ------------------------------------------------------------------ | --------------- | ---------------------------------------------- |
