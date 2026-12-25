@@ -165,6 +165,20 @@ immichframe_firewall:
 # What the frames show (#384): every photo with a star rating, plus the "Edited" album
 # whether rated or not. Two entries because inside one entry a rating NARROWS the album
 # instead of adding to it. Counts on 2026-12-24: 5038 rated, 802 in Edited, 320 in both.
+# Display settings, the same for every frame (the server has no per-frame settings at
+# v1.0.41.0). Only what differs from upstream's defaults; formats are .NET-style.
+immichframe_general:
+  Interval: 30 # seconds per picture (default 45)
+  # Crop to the screen instead of padding with blurred bars (default false). The frames
+  # are 16:10, most photos 3:2 or 4:3.
+  ImageFill: true
+  ClockFormat: HH:mm # 24-hour (default hh:mm)
+  ClockDateFormat: yyyy-MM-dd
+  PhotoDateFormat: yyyy-MM-dd # ISO 8601 (default MM/dd/yyyy)
+  UnitSystem: metric
+  # Home coordinates are private, so vaulted. Inert until a WeatherApiKey is set too.
+  WeatherLatLong: "{{ vault_immichframe_weather_latlong }}"
+
 immichframe_accounts:
   - Rating: 1
   - Albums:
