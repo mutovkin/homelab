@@ -173,7 +173,6 @@ immichframe_general:
   # are 16:10, most photos 3:2 or 4:3.
   ImageFill: true
   ClockFormat: HH:mm # 24-hour (default hh:mm)
-  ClockDateFormat: yyyy-MM-dd
   PhotoDateFormat: yyyy-MM-dd # ISO 8601 (default MM/dd/yyyy)
   UnitSystem: metric
   # Home coordinates are private, so vaulted. Inert until a WeatherApiKey is set too.
