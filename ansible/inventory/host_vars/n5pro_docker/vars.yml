@@ -183,10 +183,14 @@ immichframe_general:
   # Home coordinates are private, so vaulted. Inert until a WeatherApiKey is set too.
   WeatherLatLong: "{{ vault_immichframe_weather_latlong }}"
 
+# One entry = album AND rating: finished exports (the "Edited" album, which immich-stacker
+# fills with the export that covers a RAW/DNG stack) rated 3 stars or more. The earlier
+# "anything rated, or anything in Edited" also served the rated RAW and DNG files, which
+# carry the same stars as their export (measured 2026-12-25: about 60% of a sample).
 immichframe_accounts:
-  - Rating: 1
   - Albums:
       - 9b230a7f-f141-403a-9b41-cd67fbf084e9 # album "Edited"
+    Rating: 3
 
 # immich-stacker (#370). The archive is owned 3000:3000 and closed to others. The service
 # runs AS the owner: 7,407 files and one folder are owner-only (600/604/700), so 1000
