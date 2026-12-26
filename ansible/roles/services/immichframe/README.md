@@ -78,6 +78,11 @@ read from `ImmichFrame.Core/Helpers/SearchFilters.cs` at v1.0.41.0, not from the
 matched by two entries is simply drawn more often. The frame searches assets, not
 stacks, so a rated RAW file and its rated export can both appear.
 
+On n5pro_docker the frames show one entry: album "Edited" with `Rating: 3`, that is
+finished exports rated 3 stars or more. A rating-only entry was dropped on 2026-12-25
+because RAW and DNG files carry the same stars as their export and made up about 60% of
+what it served.
+
 ## Proxy host (manual)
 
 In NPM: domain `immichframe.<domain>`, forward `http` to the Docker host on port 8087, the
