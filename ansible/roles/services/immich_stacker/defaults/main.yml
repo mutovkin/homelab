@@ -65,3 +65,9 @@ immich_stacker_settings_extra: {}
 # (`-e immich_stacker_undo_journal=<file name in the journal folder>`). Replaces the
 # service container for that deploy; the next plain deploy starts `serve` again.
 immich_stacker_undo_journal: ""
+
+# Journals are copied to this docker NFS volume every 10 minutes, into the folder below
+# (#391). Empty = no copy, and then the role refuses immich_stacker_apply: true: the
+# journals are what `undo` reads, and the local disk they must live on has no backup.
+immich_stacker_journal_backup_volume: ""
+immich_stacker_journal_backup_subdir: stacker-journals

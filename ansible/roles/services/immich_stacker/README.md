@@ -6,7 +6,8 @@ files of one shot (RAW, DxO DNG, exports, brackets) into Immich stacks, plus thr
 albums. It talks to Immich over the API and reads the archive read-only. Upstream guide:
 `docs/service.md` in that repository, at the pinned version.
 
-**Status: deployed on n5pro_docker since 2026-12-25, dry (plans only).** Which guards
+**Status: deployed on n5pro_docker since 2026-12-25, applying changes since the same day**
+(the owner read the first dry plan). Which guards
 have been seen to fail is listed under "What the deploy proves".
 
 ## What runs
@@ -51,8 +52,14 @@ to remake dissolved stacks, so the role refuses to start on an empty folder.
 - Seed once from the machine that ran the tool by hand:
   `-e immich_stacker_seed_journals=~/.local/state/immich-stack`. Existing files on the
   host are never overwritten.
-- **Not backed up yet.** The container host has no backup of local data. A copy to the
-  NAS is a precondition for `immich_stacker_apply: true`.
+- **Copied to the NAS every 10 minutes** (#391) when
+  `immich_stacker_journal_backup_volume` names a docker NFS volume: on n5pro_docker
+  that is Immich's data volume, folder `stacker-journals`, which the NAS snapshots.
+  Files are never deleted there, and each run compares every copy byte for byte. Every
+  deploy runs the copy once and fails if it does. The role refuses
+  `immich_stacker_apply: true` without it.
+- Restore: copy the folder from the NAS to the operator machine and seed it as above
+  into an empty journal folder. Not rehearsed end to end.
 
 ## First run
 
@@ -75,6 +82,8 @@ whose photos have no metadata yet, so an early plan is incomplete.
 | a seed folder holds journals and all of them reached the host | yes, 2026-12-25: an empty folder, `changed=0` (the missing-file clause: no) |
 | the boot heal unit ran without error | no |
 | undo: the journal exists, the one-shot exits 0 | no, never exercised |
+| `immich_stacker_apply: true` needs a journal backup volume | yes, 2026-12-25: `changed=0` |
+| the journal copy lands on an NFS volume and every copy matches | yes, 2026-12-25: aimed at a local volume, nothing copied (the mismatch clause: no) |
 
 That catches a wrong database or mount. A wrong Immich key or URL shows only when the
 first scan ends, because the service scans before it first calls Immich. It does NOT

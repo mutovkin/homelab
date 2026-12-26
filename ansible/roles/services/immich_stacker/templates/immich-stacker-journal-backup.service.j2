@@ -1,0 +1,9 @@
+# Managed by Ansible (services/immich_stacker role, #391).
+[Unit]
+Description=Copy the immich-stacker journals to the NAS
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/immich-stacker-journal-backup.sh
