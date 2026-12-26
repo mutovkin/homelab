@@ -197,10 +197,8 @@ immich_stacker_gid: 3000
 immich_stacker_photos_gid: 3000
 # DRY: the service logs its plan and changes nothing. Flip only on the owner's word.
 immich_stacker_apply: false
-# First run only: it reads every photo in full. Remove once the first plan is logged, so
-# a hanging run is noticed after the default 6h.
-immich_stacker_settings_extra:
-  SERVICE_TIMEOUT: 24h
+# The first scan is done (2026-12-25, 5.1 h after a restart part-way through), so the
+# 24h SERVICE_TIMEOUT it needed is gone and a hanging run is noticed after the default.
 
 # --- mcl_lms_hook (#262) ------------------------------------------------------
 # Workbench CTs allowed to stop/start/status the `lms` container through the
