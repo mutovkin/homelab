@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Managed by Ansible (services/immich_stacker role, #391).
+#
+# Copies the stacker's journals to the NAS. The journals are the only record of which
+# stacks the tool made, and `undo` cannot work without them; they have to live on local
+# disk (file locks), which has no backup. Files are copied, never deleted at the
+# destination, and every copy is compared byte for byte.
+set -euo pipefail
+
+VOLUME="{{ immich_stacker_journal_backup_volume }}"
+SRC="{{ immich_stacker_journal_dir }}"
+SUBDIR="{{ immich_stacker_journal_backup_subdir }}"
+
+# `docker run -v <name>:` would create a missing volume as an empty LOCAL one and the
+# copy would then "succeed" onto the container host's own disk.
+driver_opts="$(docker volume inspect --format '{% raw %}{{.Options.type}}{% endraw %}' "$VOLUME")"
+case "$driver_opts" in
+  nfs | nfs4) ;;
+  *) echo "immich-stacker-journal-backup: volume $VOLUME is not an NFS volume (type '$driver_opts'); nothing copied." >&2; exit 1 ;;
+esac
+
+docker run --rm --network=none \
+  --security-opt apparmor:unconfined --security-opt no-new-privileges:true \
+  --volume "$SRC:/src:ro" --volume "$VOLUME:/nas" \
+  --entrypoint sh postgres:18 -c '
+    set -eu
+    dst="/nas/$1"
+    mkdir -p "$dst"
+    grep -q " /nas nfs" /proc/self/mounts || { echo "NOT-NFS"; exit 1; }
+    n=0
+    for f in /src/*.jsonl; do
+      [ -e "$f" ] || { echo "NO-JOURNALS"; exit 1; }
+      b=$(basename "$f")
+      # A journal can grow while it is copied; one more try settles it.
+      cmp -s "$f" "$dst/$b" || cp -p "$f" "$dst/$b"
+      cmp -s "$f" "$dst/$b" || cp -p "$f" "$dst/$b"
+      cmp -s "$f" "$dst/$b" || { echo "MISMATCH $b"; exit 1; }
+      n=$((n + 1))
+    done
+    echo "immich-stacker-journal-backup: $n journal(s) on the NAS match the local ones."
+  ' sh "$SUBDIR"

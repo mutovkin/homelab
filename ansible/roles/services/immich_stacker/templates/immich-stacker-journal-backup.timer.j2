@@ -1,0 +1,10 @@
+# Managed by Ansible (services/immich_stacker role, #391).
+[Unit]
+Description=Copy the immich-stacker journals to the NAS every 10 minutes
+
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+
+[Install]
+WantedBy=timers.target

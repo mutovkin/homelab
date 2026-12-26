@@ -112,7 +112,7 @@ its README. The shared `services/_deploy` role runs the deploy pipeline for all 
 | [PostgreSQL](ansible/roles/services/postgresql/) | 5432 (planned)   | _(planned #91)_ Database for Immich + NextCloud      |
 | [Immich](ansible/roles/services/immich/)         | 2283 (allowlisted) | Photo/video library (GPU-accelerated): NAS-backed uploads, read-only external photo archive |
 | [ImmichFrame](ansible/roles/services/immichframe/) | 8087 (allowlisted) | Slideshow server for the photo frames, reads from Immich |
-| [immich-stacker](ansible/roles/services/immich_stacker/) | — | Groups the files of one shot into Immich stacks; dry run (plans only) |
+| [immich-stacker](ansible/roles/services/immich_stacker/) | — | Groups the files of one shot into Immich stacks |
 | [Frigate](ansible/roles/services/frigate/)       | 5000, 8554, 8555 (planned) | _(planned #91)_ NVR with AI object detection (GPU-accelerated) |
 | [NextCloud](ansible/roles/services/nextcloud/)   | 8080 (planned)   | _(planned #91)_ File sync and collaboration          |
 | [Portainer](ansible/roles/services/portainer/)   | 9000 (allowlisted) | Container management UI                            |

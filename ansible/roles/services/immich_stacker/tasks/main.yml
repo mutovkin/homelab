@@ -23,13 +23,17 @@
         (immich_stacker_settings | combine(immich_stacker_settings_extra)) | list | map('upper')
         | select('search', 'KEY|PASSWORD|DATABASE_URL|IMMICH_URL') | list | length == 0
       - immich_stacker_undo_journal | regex_replace('[A-Za-z0-9_.-]', '') | length == 0
+      - immich_stacker_journal_backup_subdir is match('[A-Za-z0-9_-]+$')
+      # Real changes only with the journals copied to the NAS (#391).
+      - not immich_stacker_apply or immich_stacker_journal_backup_volume | length > 0
     fail_msg: >-
       immich-stacker config invalid: 'immich' must come before 'immich_stacker' in this
       host's services list; immich_stacker_apply and immich_stacker_no_history must be
       booleans; the image is pinned by an exact x.y.z version and a sha256 digest;
       immich_stacker_settings(_extra) are mappings and must not carry the API key, the
       database password or the two URLs (the role owns those);
-      immich_stacker_undo_journal is a bare file name.
+      immich_stacker_undo_journal is a bare file name;
+      immich_stacker_apply: true needs immich_stacker_journal_backup_volume.
     quiet: true
 
 - name: Assert the immich-stacker secrets are vaulted
@@ -249,6 +253,40 @@
     that: immich_stacker_undo_file.stat.exists
     fail_msg: "No journal {{ immich_stacker_undo_journal }} in {{ immich_stacker_journal_dir }}."
   when: immich_stacker_undo_journal | length > 0
+
+# --- Journal copy to the NAS (#391) ---
+- name: Install the journal backup script and units
+  ansible.builtin.template:
+    src: "{{ item.src }}.j2"
+    dest: "{{ item.dest }}/{{ item.src }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: immich-stacker-journal-backup.sh, dest: /usr/local/bin, mode: "0755"}
+    - {src: immich-stacker-journal-backup.service, dest: /etc/systemd/system, mode: "0644"}
+    - {src: immich-stacker-journal-backup.timer, dest: /etc/systemd/system, mode: "0644"}
+  loop_control:
+    label: "{{ item.src }}"
+  register: immich_stacker_backup_units
+  when: immich_stacker_journal_backup_volume | length > 0
+
+- name: Enable the journal backup timer
+  ansible.builtin.systemd_service:
+    name: immich-stacker-journal-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: "{{ immich_stacker_backup_units.changed }}"
+  when:
+    - immich_stacker_journal_backup_volume | length > 0
+    - not (ansible_check_mode and immich_stacker_backup_units is changed)
+
+# The run is the proof: the script compares every journal on the NAS with the local one
+# and exits non-zero on a difference, on a volume that is not NFS, or with no journals.
+# `systemctl start` on a oneshot waits for it and returns its result.
+- name: Copy the journals to the NAS now and compare them
+  ansible.builtin.command:
+    argv: [systemctl, start, immich-stacker-journal-backup.service]
+  changed_when: false
+  when: immich_stacker_journal_backup_volume | length > 0 and not ansible_check_mode
 
 # --- Boot heal ---
 - name: Install the immich-stacker boot heal script

@@ -195,8 +195,12 @@ immichframe_accounts:
 immich_stacker_uid: 3000
 immich_stacker_gid: 3000
 immich_stacker_photos_gid: 3000
-# DRY: the service logs its plan and changes nothing. Flip only on the owner's word.
-immich_stacker_apply: false
+# APPLYING: the owner read the first plan (39,800 stacks to create, 0 conflicts) and said
+# yes on 2026-12-25. false = dry: the service logs its plan and changes nothing.
+immich_stacker_apply: true
+# Journals (what `undo` reads) are copied to Immich's data share on the NAS, which is
+# snapshotted (#391). Immich ignores folders it does not know in that share.
+immich_stacker_journal_backup_volume: immich_immich_data
 # The first scan is done (2026-12-25, 5.1 h after a restart part-way through), so the
 # 24h SERVICE_TIMEOUT it needed is gone and a hanging run is noticed after the default.
 
