@@ -57,9 +57,10 @@ to remake dissolved stacks, so the role refuses to start on an empty folder.
 ## First run
 
 The first run reads every photo in full for a checksum (about 7.4 TB, 2 files at a
-time). It is resumable. Host_vars carry `SERVICE_TIMEOUT: 24h` in
-`immich_stacker_settings_extra` for it; remove that once the first plan is logged. Start
-it only when Immich's job queues are empty: the service holds back stacks in folders
+time). It is resumable. A first run needs `SERVICE_TIMEOUT: 24h` in
+`immich_stacker_settings_extra` (the default is 6h); n5pro_docker carried it until its
+first plan was logged on 2026-12-25. Start a first run only when Immich's metadata
+extraction queue is empty (thumbnails, faces, search and OCR do not matter): the service holds back stacks in folders
 whose photos have no metadata yet, so an early plan is incomplete.
 
 ## What the deploy proves
@@ -110,3 +111,4 @@ read the release notes, set `immich_stacker_apply: false`, deploy, read the plan
 
 | Date | Landed version | Note |
 | ---- | -------------- | ---- |
+| 2026-12-25 | 0.1.0 (digest in `defaults/main.yml`) | First deploy (#370), dry. First plan: 235,931 assets, 53,482 stacks (39,800 to create, 13,681 already right), 0 conflicts, 58 unreadable files. The Proxmox host was rebooted mid-scan; the service came back by itself and finished. |
